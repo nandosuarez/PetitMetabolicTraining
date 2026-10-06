@@ -13053,10 +13053,26 @@ function validateMovement(payload, options = {}) {
   }
 
   if (payload.inventoryProductId > 0 && payload.inventoryEffect === "ninguno") {
+    if (payload.tipo !== "Costo") {
+      return {
+        valid: false,
+        message:
+          "El producto sin movimiento de stock solo puede relacionarse con un costo.",
+      };
+    }
+
+    if (!(payload.inventoryQuantity > 0)) {
+      return {
+        valid: false,
+        message: "La cantidad comprada debe ser mayor que cero.",
+      };
+    }
+  }
+
+  if (!(payload.inventoryProductId > 0) && payload.inventoryQuantity > 0) {
     return {
       valid: false,
-      message:
-        "Si seleccionas un producto de inventario, indica si entra o sale del stock.",
+      message: "Selecciona el producto relacionado con la cantidad comprada.",
     };
   }
 

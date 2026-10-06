@@ -2257,6 +2257,8 @@ app.post("/api/movements", requireOperationalWriteAccess, asyncHandler(async (re
     await client.query("begin");
 
     try {
+      await assertMovementInventoryProductSelection(client, payload);
+
       const result = await client.query(
         `
           insert into movements (
@@ -2303,8 +2305,8 @@ app.post("/api/movements", requireOperationalWriteAccess, asyncHandler(async (re
           payload.abono,
           payload.saldoPendiente,
           payload.flujoNeto,
-          payload.inventoryEffect === "ninguno" ? null : payload.inventoryProductId,
-          payload.inventoryEffect === "ninguno" ? 0 : payload.inventoryQuantity,
+          payload.inventoryProductId || null,
+          payload.inventoryProductId ? payload.inventoryQuantity : 0,
           payload.inventoryEffect,
           payload.ano,
           payload.mesNumero,
@@ -2397,6 +2399,12 @@ app.put("/api/movements/:id", requireOperationalWriteAccess, asyncHandler(async 
     await client.query("begin");
 
     try {
+      await assertMovementInventoryProductSelection(client, payload, {
+        allowInactiveInventoryProductId:
+          previousSnapshot.inventoryProductId || 0,
+        allowHistoricalInventoryEffect:
+          previousSnapshot.inventoryEffect || "ninguno",
+      });
       await revertMovementInventoryLink(client, movementId);
 
       const result = await client.query(
@@ -2442,8 +2450,8 @@ app.put("/api/movements/:id", requireOperationalWriteAccess, asyncHandler(async 
           payload.abono,
           payload.saldoPendiente,
           payload.flujoNeto,
-          payload.inventoryEffect === "ninguno" ? null : payload.inventoryProductId,
-          payload.inventoryEffect === "ninguno" ? 0 : payload.inventoryQuantity,
+          payload.inventoryProductId || null,
+          payload.inventoryProductId ? payload.inventoryQuantity : 0,
           payload.inventoryEffect,
           payload.ano,
           payload.mesNumero,
@@ -6207,9 +6215,22 @@ function validateMovementPayload(payload, options = {}) {
   }
 
   if (payload.inventoryProductId > 0 && payload.inventoryEffect === "ninguno") {
+    if (payload.tipo !== "Costo") {
+      throw httpError(
+        400,
+        "El producto sin movimiento de stock solo puede relacionarse con un costo."
+      );
+    }
+
+    if (!(payload.inventoryQuantity > 0)) {
+      throw httpError(400, "La cantidad comprada debe ser mayor que cero.");
+    }
+  }
+
+  if (!(payload.inventoryProductId > 0) && payload.inventoryQuantity > 0) {
     throw httpError(
       400,
-      "Selecciona si el producto relacionado entra o sale del inventario."
+      "Selecciona el producto relacionado con la cantidad comprada."
     );
   }
 
@@ -8306,6 +8327,75 @@ async function lockInventoryProductForMovement(client, productId) {
   }
 
   return result.rows[0];
+}
+
+async function assertMovementInventoryProductSelection(
+  client,
+  payload,
+  options = {}
+) {
+  const productId = Number(payload.inventoryProductId || 0);
+  if (!(productId > 0)) {
+    return null;
+  }
+
+  const result = await client.query(
+    `
+      select id, name, tracks_stock, is_active
+      from inventory_products
+      where id = $1
+      limit 1
+    `,
+    [productId]
+  );
+
+  if (!result.rows.length) {
+    throw httpError(404, "El producto relacionado no existe.");
+  }
+
+  const product = result.rows[0];
+  const allowInactiveProductId = Number(
+    options.allowInactiveInventoryProductId || 0
+  );
+  if (!product.is_active && allowInactiveProductId !== Number(product.id)) {
+    throw httpError(
+      400,
+      "El producto seleccionado esta inactivo. Activalo antes de registrar el costo."
+    );
+  }
+
+  const inventoryEffect = normalizeMovementInventoryEffect(
+    payload.inventoryEffect
+  );
+  const preservesHistoricalProductMode =
+    allowInactiveProductId === Number(product.id) &&
+    inventoryEffect ===
+      normalizeMovementInventoryEffect(
+        options.allowHistoricalInventoryEffect || "ninguno"
+      );
+  if (
+    inventoryEffect === "ninguno" &&
+    product.tracks_stock &&
+    !preservesHistoricalProductMode
+  ) {
+    throw httpError(
+      400,
+      "El producto seleccionado es inventariable. Usa la opcion Compra de inventario."
+    );
+  }
+
+  if (
+    inventoryEffect !== "ninguno" &&
+    !product.tracks_stock &&
+    !preservesHistoricalProductMode
+  ) {
+    throw httpError(
+      400,
+      "El producto seleccionado no maneja inventario y no puede generar movimientos de stock."
+    );
+  }
+
+  return product;
 }
 
 async function getBusinessProductInventoryProfile(

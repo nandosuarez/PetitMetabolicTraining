@@ -82,12 +82,20 @@
   let salesDraftEditingMovementId = "";
   let purchaseDraftItems = [];
 
+  function getPurchaseKind() {
+    return String(purchaseElements.kind?.value || "Costo");
+  }
+
   function normalizeMovementPanel(panel) {
     return ["ventas", "compras"].includes(panel) ? panel : "ventas";
   }
 
   function isPurchaseKindCost() {
-    return String(purchaseElements.kind?.value || "Costo") === "Costo";
+    return getPurchaseKind() !== "Gasto";
+  }
+
+  function doesPurchaseKindMoveInventory() {
+    return getPurchaseKind() === "Costo";
   }
 
   function setNodeVisibility(node, visible) {
@@ -1397,19 +1405,29 @@
   }
 
   function fillPurchaseInventoryOptions(selectedValue = "") {
+    const movesInventory = doesPurchaseKindMoveInventory();
+    const resolvedSelectedValue = String(
+      selectedValue || purchaseElements.inventoryProductId.value || ""
+    );
+    const selectedProduct = getInventoryProductById(resolvedSelectedValue);
     const products = (state.inventoryProducts || []).filter(
-      (item) => item.isActive && isInventoryProductStockTracked(item)
+      (item) =>
+        item.isActive &&
+        isInventoryProductStockTracked(item) === movesInventory
     );
     fillSelectFromRecords(purchaseElements.inventoryProductId, products, {
-      selectedValue: String(
-        selectedValue || purchaseElements.inventoryProductId.value || ""
-      ),
-      placeholder: "Selecciona producto de inventario",
+      selectedValue: resolvedSelectedValue,
+      includeRecord: selectedProduct,
+      placeholder: movesInventory
+        ? "Selecciona producto de inventario"
+        : "Selecciona producto no inventariable",
       labelBuilder: (item) =>
-        `${item.name} - ${item.area} - Stock ${formatInventoryQuantity(
-          item.currentStock,
-          item.unitName
-        )}`,
+        movesInventory
+          ? `${item.name} - ${item.area} - Stock ${formatInventoryQuantity(
+              item.currentStock,
+              item.unitName
+            )}`
+          : `${item.name} - ${item.area} - ${item.itemKind || "Producto"} - Sin stock`,
     });
   }
 
@@ -1676,6 +1694,7 @@
 
   function buildPurchaseDraftItemFromForm() {
     const isCost = isPurchaseKindCost();
+    const movesInventory = doesPurchaseKindMoveInventory();
     const beneficiary = String(purchaseElements.beneficiary.value || "").trim();
     const description = String(purchaseElements.description.value || "").trim();
     const line = String(purchaseElements.linea.value || "Gimnasio");
@@ -1702,8 +1721,21 @@
       if (!inventoryProduct) {
         return {
           valid: false,
-          message:
-            "Selecciona el producto o insumo comprado para actualizar inventario.",
+          message: movesInventory
+            ? "Selecciona el producto o insumo comprado para actualizar inventario."
+            : "Selecciona el producto no inventariable relacionado con el costo.",
+          focusNode: purchaseElements.inventoryProductId,
+        };
+      }
+
+      if (
+        isInventoryProductStockTracked(inventoryProduct) !== movesInventory
+      ) {
+        return {
+          valid: false,
+          message: movesInventory
+            ? "Selecciona un producto que tenga habilitado el control de inventario."
+            : "Selecciona un producto que no maneje inventario.",
           focusNode: purchaseElements.inventoryProductId,
         };
       }
@@ -1742,9 +1774,13 @@
         item: {
           id: `${Date.now()}-${Math.round(Math.random() * 100000)}`,
           kind: "Costo",
+          movesInventory,
           line,
           category:
-            String(inventoryProduct.category || "").trim() || "Compras inventario",
+            String(inventoryProduct.category || "").trim() ||
+            (movesInventory
+              ? "Compras inventario"
+              : "Costos no inventariables"),
           beneficiary,
           description: description || `Compra de ${inventoryProduct.name}`,
           inventoryProductId: Number(inventoryProduct.id || 0),
@@ -1824,7 +1860,11 @@
             : item.category || "Gasto";
         const detailCopy =
           item.kind === "Costo"
-            ? `${item.kind} · ${quantityCopy} · ${formatCurrency(item.unitCost)} c/u`
+            ? `${item.kind} · ${
+                item.movesInventory === false
+                  ? "No inventariable"
+                  : "Inventariable"
+              } · ${quantityCopy} · ${formatCurrency(item.unitCost)} c/u`
             : `${item.kind} · ${item.category || "Sin categoría"}`;
 
         return `
@@ -1949,7 +1989,7 @@
     fillPurchaseBeneficiaryOptions("");
     clearPurchaseDraft();
     purchaseElements.feedback.textContent =
-      "Registra aquí costos y gastos. Si es compra de inventario, además actualiza stock.";
+      "Registra costos y gastos. Las compras inventariables actualizan stock; los productos no inventariables solo registran el costo.";
     syncPurchaseKindUi();
     updatePurchaseDraftSummary();
   }
@@ -1984,6 +2024,7 @@
           item.categoria,
           item.cliente,
           item.descripcion,
+          getInventoryProductById(item.inventoryProductId)?.name,
           item.medioPago,
           item.observaciones,
           item.registeredBy,
@@ -2042,7 +2083,9 @@
     const ordered = getSortedMovements(items);
     purchaseElements.table.innerHTML = ordered
       .map((item) => {
+        const linkedProduct = getInventoryProductById(item.inventoryProductId);
         const summary = [
+          linkedProduct?.name || "",
           item.categoria || "Sin categoría",
           item.cliente || "",
           item.descripcion || "",
@@ -2236,6 +2279,16 @@
     return String(normalizeMoney(total / quantity));
   }
 
+  function getPurchaseKindForMovement(movement) {
+    if (movement?.tipo === "Gasto") {
+      return "Gasto";
+    }
+
+    return String(movement?.inventoryEffect || "ninguno") === "entrada"
+      ? "Costo"
+      : "CostoNoInventariable";
+  }
+
   function startEditingPurchaseMovement(movementId) {
     const movement = state.movements.find(
       (item) => String(item.id) === String(movementId)
@@ -2254,7 +2307,7 @@
     purchaseElements.movementId.value = String(movement.id);
     purchaseElements.linea.value = movement.linea || "Gimnasio";
     purchaseElements.fecha.value = movement.fecha;
-    purchaseElements.kind.value = movement.tipo === "Gasto" ? "Gasto" : "Costo";
+    purchaseElements.kind.value = getPurchaseKindForMovement(movement);
 
     fillPurchaseCategoryOptions(movement.categoria || "");
     fillPurchaseInventoryOptions(String(movement.inventoryProductId || ""));
@@ -2308,6 +2361,7 @@
 
   function buildPurchasePayload() {
     const isCost = isPurchaseKindCost();
+    const movesInventory = doesPurchaseKindMoveInventory();
     const existingMovement = purchaseElements.movementId.value
       ? state.movements.find(
           (item) => String(item.id) === String(purchaseElements.movementId.value)
@@ -2328,10 +2382,12 @@
       category =
         String(selectedInventoryProduct?.category || "").trim() ||
         String(existingMovement?.categoria || "").trim() ||
-        "Compras inventario";
+        (movesInventory
+          ? "Compras inventario"
+          : "Costos no inventariables");
     }
 
-    const shouldLinkInventory =
+    const shouldLinkProduct =
       isCost && inventoryProductId > 0 && inventoryQuantity > 0;
 
     return {
@@ -2349,9 +2405,10 @@
       medioPago: purchaseElements.medioPago.value,
       valorTotal: total,
       abono: paid,
-      inventoryProductId: shouldLinkInventory ? inventoryProductId : 0,
-      inventoryQuantity: shouldLinkInventory ? inventoryQuantity : 0,
-      inventoryEffect: shouldLinkInventory ? "entrada" : "ninguno",
+      inventoryProductId: shouldLinkProduct ? inventoryProductId : 0,
+      inventoryQuantity: shouldLinkProduct ? inventoryQuantity : 0,
+      inventoryEffect:
+        shouldLinkProduct && movesInventory ? "entrada" : "ninguno",
       observaciones: purchaseElements.notes.value.trim(),
       justificacionEdicion: String(
         purchaseElements.editJustification?.value || ""
@@ -2371,16 +2428,39 @@
         state.movements.find(
           (item) => String(item.id) === String(purchaseElements.movementId.value)
         ) || null;
-      const hasInventoryLink =
+      const hasProductDetails =
         Number(existingMovement?.inventoryProductId || 0) > 0 ||
         Number(existingMovement?.inventoryQuantity || 0) > 0 ||
         Number(purchaseElements.inventoryProductId.value || 0) > 0 ||
         Number(purchaseElements.inventoryQuantity.value || 0) > 0;
 
-    if (isCost && hasInventoryLink) {
+    if (isCost && hasProductDetails) {
       if (!(payload.inventoryProductId > 0)) {
         purchaseElements.feedback.textContent =
-          "Selecciona el producto o insumo comprado para actualizar inventario.";
+          doesPurchaseKindMoveInventory()
+            ? "Selecciona el producto o insumo comprado para actualizar inventario."
+            : "Selecciona el producto no inventariable relacionado con el costo.";
+        purchaseElements.inventoryProductId.focus();
+        return;
+      }
+
+      const selectedProduct = getInventoryProductById(
+        payload.inventoryProductId
+      );
+      const preservesHistoricalProductMode =
+        Number(existingMovement?.inventoryProductId || 0) ===
+          Number(payload.inventoryProductId || 0) &&
+        String(existingMovement?.inventoryEffect || "ninguno") ===
+          String(payload.inventoryEffect || "ninguno");
+      if (
+        selectedProduct &&
+        isInventoryProductStockTracked(selectedProduct) !==
+          doesPurchaseKindMoveInventory() &&
+        !preservesHistoricalProductMode
+      ) {
+        purchaseElements.feedback.textContent = doesPurchaseKindMoveInventory()
+          ? "Selecciona un producto que tenga habilitado el control de inventario."
+          : "Selecciona un producto que no maneje inventario.";
         purchaseElements.inventoryProductId.focus();
         return;
       }
@@ -2531,7 +2611,10 @@
           abono: linePaid,
           inventoryProductId: isCostItem ? Number(item.inventoryProductId || 0) : 0,
           inventoryQuantity,
-          inventoryEffect: isCostItem ? "entrada" : "ninguno",
+          inventoryEffect:
+            isCostItem && item.movesInventory !== false
+              ? "entrada"
+              : "ninguno",
           observaciones: sharedNotes,
           justificacionEdicion: "",
         };
@@ -3095,6 +3178,7 @@
         purchaseElements.feedback.textContent =
           "Cambiaste el tipo de egreso, por eso limpiamos el detalle actual.";
       }
+      fillPurchaseInventoryOptions("");
       syncPurchaseKindUi();
       renderPurchasesModule();
     });

@@ -626,6 +626,9 @@
                     Tipo de egreso
                     <select id="purchase-kind" required>
                       <option value="Costo">Compra de inventario (Costo)</option>
+                      <option value="CostoNoInventariable">
+                        Producto no inventariable (Costo)
+                      </option>
                       <option value="Gasto">Gasto operativo</option>
                     </select>
                   </label>
@@ -636,7 +639,7 @@
                   </label>
 
                   <label id="purchase-inventory-product-shell">
-                    Producto / insumo comprado
+                    Producto / servicio comprado
                     <select id="purchase-inventory-product-id"></select>
                   </label>
 
@@ -748,7 +751,7 @@
                   </label>
 
                   <div id="purchase-feedback" class="form-note span-2">
-                    Registra aquí costos y gastos. Si es compra de inventario, además actualiza stock.
+                    Registra costos y gastos. Las compras inventariables actualizan stock; los productos no inventariables solo registran el costo.
                   </div>
 
                   <div class="form-actions span-2">
