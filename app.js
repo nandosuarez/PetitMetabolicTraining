@@ -12742,7 +12742,7 @@ function getBoxLedgerEntries() {
       sourceId: Number(movement.id),
       movementId: Number(movement.id),
       date: movement.fecha,
-      createdAt: movement.actualizadoEn || movement.creadoEn || movement.fecha,
+      createdAt: movement.creadoEn || movement.fecha,
       boxName,
       entryType: isIncome ? "Ingreso operativo" : outflowLabel,
       reference: `Movimiento #${movement.id}`,
@@ -12863,21 +12863,17 @@ function getBoxLedgerEntries() {
   });
 
   return entries.sort((a, b) => {
-    const dateA = normalizeDateOnly(a.date);
-    const dateB = normalizeDateOnly(b.date);
+    const createdAtA = new Date(a.createdAt || a.date || 0).getTime();
+    const createdAtB = new Date(b.createdAt || b.date || 0).getTime();
+    const createdAtCompare =
+      (Number.isFinite(createdAtB) ? createdAtB : 0) -
+      (Number.isFinite(createdAtA) ? createdAtA : 0);
 
-    if (dateA === dateB) {
-      const createdAtCompare = String(b.createdAt || "").localeCompare(
-        String(a.createdAt || "")
-      );
-      if (createdAtCompare !== 0) {
-        return createdAtCompare;
-      }
-
-      return String(b.id).localeCompare(String(a.id));
+    if (createdAtCompare !== 0) {
+      return createdAtCompare;
     }
 
-    return String(dateB).localeCompare(String(dateA));
+    return String(b.id).localeCompare(String(a.id));
   });
 }
 
@@ -14199,7 +14195,7 @@ function renderBoxesView() {
 
           return `
             <tr class="${isEditing ? "is-editing" : ""}">
-              ${tableCell("Fecha", escapeHtml(formatDate(entry.date)))}
+              ${tableCell("Fecha de transacción", escapeHtml(formatDate(entry.date)))}
               ${tableCell("Caja", escapeHtml(entry.boxName))}
               ${tableCell("Tipo", escapeHtml(entry.entryType))}
               ${tableCell("Referencia", escapeHtml(entry.reference || "Sin referencia"))}
@@ -14208,6 +14204,7 @@ function renderBoxesView() {
               ${tableCell("Entrada", formatCurrency(entry.inflow || 0))}
               ${tableCell("Salida", formatCurrency(entry.outflow || 0))}
               ${tableCell("Acciones", `<div class="row-actions row-actions--compact">${actions}</div>`)}
+              ${tableCell("Fecha y hora de registro", escapeHtml(formatDateTime(entry.createdAt)))}
             </tr>
             ${isEditing ? renderBoxLedgerEditRow(entry) : ""}
           `;
@@ -14215,7 +14212,7 @@ function renderBoxesView() {
         .join("")
     : `
       <tr>
-        <td colspan="9" class="empty-state">
+        <td colspan="10" class="empty-state">
           No hay movimientos de caja para los filtros actuales.
         </td>
       </tr>
@@ -14243,7 +14240,7 @@ function renderBoxLedgerEditRow(entry) {
 
   return `
     <tr class="box-ledger-edit-row">
-      <td colspan="9">
+      <td colspan="10">
         <form
           class="box-ledger-edit-form"
           data-box-entry-edit-form="${escapeHtml(entry.id)}"
