@@ -18,6 +18,7 @@ const emptyState = {
   portfolioMovements: [],
   collections: [],
   boxTransfers: [],
+  boxAdjustments: [],
   clients: [],
   athletes: [],
   users: [],
@@ -1196,6 +1197,7 @@ function bindEvents() {
     handleInventoryStockMovementSubmit
   );
   addListener(elements.inventoryMovementQuery, "input", renderInventoryView);
+  setupReconciliation();
 }
 
 function addListener(element, eventName, handler) {
@@ -5442,7 +5444,11 @@ function renderInventoryStockMovementsTable() {
           <td>${escapeHtml(inventoryMovementTypeLabel(item.movementType))}</td>
           <td>${escapeHtml(formatInventoryQuantity(item.quantity, item.productUnitName))}</td>
           <td>${escapeHtml(formatInventoryQuantity(item.stockBefore, item.productUnitName))} → ${escapeHtml(formatInventoryQuantity(item.stockAfter, item.productUnitName))}</td>
-          <td>${escapeHtml(item.reference || "Sin referencia")}</td>
+          <td>
+            ${escapeHtml(item.reference || "Sin referencia")}
+            ${item.notes ? `<div class="inline-hint">${escapeHtml(item.notes)}</div>` : ""}
+            ${item.reference === "Conteo físico" ? `<div class="inline-hint">${escapeHtml(formatDateTime(item.createdAt))}</div>` : ""}
+          </td>
           <td>${escapeHtml(item.registeredBy || "Sistema")}</td>
         </tr>
       `
@@ -12862,6 +12868,20 @@ function getBoxLedgerEntries() {
     });
   });
 
+  for (const adjustment of state.boxAdjustments || []) {
+    const { id, boxName, before, after, reason, date, createdAt, registeredBy } = adjustment;
+    const amount = (Math.round(after * 100) - Math.round(before * 100)) / 100;
+    const entryType = amount > 0 ? "Ajuste positivo" : "Ajuste negativo";
+    const reference = `Ajuste #${id}`;
+    entries.push({
+      id: `adjustment-${id}`, sourceType: "adjustment", sourceId: id, movementId: 0,
+      boxName, date, createdAt, registeredBy, entryType, reference, amount,
+      inflow: Math.max(amount, 0), outflow: Math.max(-amount, 0),
+      detail: `${formatCurrency(before)} → ${formatCurrency(after)} · ${reason}`,
+      searchText: [boxName, entryType, reference, reason, registeredBy].join(" "),
+    });
+  }
+
   return entries.sort((a, b) => {
     const createdAtA = new Date(a.createdAt || a.date || 0).getTime();
     const createdAtB = new Date(b.createdAt || b.date || 0).getTime();
@@ -12906,7 +12926,7 @@ function getPaymentBoxSummaries() {
       lastDate: "",
     };
 
-    current.balance += Number(entry.amount || 0);
+    current.balance = Math.round((current.balance + Number(entry.amount || 0)) * 100) / 100;
     current.inflows += Number(entry.inflow || 0);
     current.outflows += Number(entry.outflow || 0);
     current.entriesCount += 1;
@@ -13926,6 +13946,118 @@ function renderMonthlySalesCell(totalSales, collectedAmount, pendingAmount) {
       </small>
     </div>
   `;
+}
+
+function setupReconciliation() {
+  const dialog = document.getElementById("reconcile-dialog");
+  const form = document.getElementById("reconcile-form");
+  const select = document.getElementById("reconcile-item");
+  const target = document.getElementById("reconcile-target");
+  const reason = document.getElementById("reconcile-reason");
+  const preview = document.getElementById("reconcile-preview");
+  const error = document.getElementById("reconcile-error");
+  const submit = form.querySelector('[type="submit"]');
+  const cancel = document.getElementById("reconcile-cancel");
+  let options = [];
+  let cash = false;
+  let saving = false;
+
+  function updatePreview() {
+    const item = options[select.value];
+    const valid = item && target.value !== "" && target.validity.valid;
+    const delta = valid
+      ? (Math.round(target.valueAsNumber * 100) - Math.round(item.current * 100)) / 100
+      : 0;
+    submit.disabled = saving || !valid || !delta || !reason.value.trim();
+    if (!item) {
+      preview.textContent = options.length ? "Selecciona una opción." : "No hay opciones activas.";
+      return;
+    }
+    const format = cash ? formatCurrency : (value) => formatInventoryQuantity(value, item.unit);
+    preview.textContent = `Registrado: ${format(item.current)}`;
+    if (valid) {
+      preview.textContent += delta
+        ? ` · Nuevo: ${format(target.valueAsNumber)} · Ajuste: ${delta > 0 ? "+" : ""}${format(delta)}`
+        : " · Sin diferencia. No se requiere ajuste.";
+    }
+  }
+
+  document.querySelectorAll("[data-reconcile]").forEach((button) => {
+    button.addEventListener("click", () => {
+      if (!isAdminUser() || saving) return;
+      cash = button.dataset.reconcile === "box";
+      options = cash
+        ? getPaymentBoxSummaries().filter((box) => box.isActive).map((box) => ({
+            label: box.name, boxName: box.name, current: box.balance,
+          }))
+        : state.inventoryProducts.filter((product) =>
+            product.isActive && product.tracksStock && product.itemKind !== "Servicio"
+          ).map((product) => ({
+            label: `${product.name} · ${product.area} · ${product.unitName}`,
+            id: product.id, current: product.currentStock, unit: product.unitName,
+          }));
+      form.reset();
+      error.textContent = "";
+      document.getElementById("reconcile-title").textContent = cash ? "Ajustar saldo" : "Conteo físico";
+      document.getElementById("reconcile-label").textContent = cash ? "Caja" : "Producto o insumo";
+      document.getElementById("reconcile-target-label").textContent = cash ? "Saldo real (COP)" : "Cantidad contada";
+      select.replaceChildren(new Option("Selecciona...", ""));
+      options.forEach((item, index) => select.add(new Option(item.label, String(index))));
+      updatePreview();
+      dialog.showModal();
+    });
+  });
+  select.addEventListener("change", () => {
+    target.value = "";
+    reason.value = "";
+    error.textContent = "";
+    updatePreview();
+  });
+  form.addEventListener("input", updatePreview);
+  cancel.addEventListener("click", () => dialog.close());
+  dialog.addEventListener("cancel", (event) => {
+    if (saving) event.preventDefault();
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    updatePreview();
+    if (submit.disabled || !isAdminUser()) return;
+    const item = options[select.value];
+    saving = true;
+    for (const field of form.elements) field.disabled = true;
+    error.textContent = "";
+    try {
+      await apiRequest(cash ? "/api/box-adjustments" : `/api/inventory/products/${item.id}/count`, {
+        method: "POST",
+        body: JSON.stringify({
+          boxName: item.boxName, expected: item.current, target: target.value, reason: reason.value.trim(),
+        }),
+      });
+      dialog.close();
+      await loadBootstrap();
+      if (cash) {
+        elements.boxQuery.value = "";
+        elements.boxDateFrom.value = "";
+        elements.boxDateTo.value = "";
+        elements.boxTypeFilter.selectedIndex = -1;
+        fillBoxFilterOptions(item.boxName);
+        switchView("cajas", { boxPanel: "movimientos" });
+        renderBoxesView();
+        elements.boxLedgerFeedback.textContent = "Ajuste de saldo registrado.";
+      } else {
+        elements.inventoryMovementQuery.value = "";
+        switchView("inventario", { inventoryPanel: "movimientos" });
+        renderInventoryStockMovementsTable();
+        elements.inventoryMovementFeedback.textContent = "Conteo físico registrado.";
+      }
+    } catch (err) {
+      error.textContent = err.message;
+    } finally {
+      saving = false;
+      for (const field of form.elements) field.disabled = false;
+      updatePreview();
+    }
+  });
 }
 
 function handleBoxSummaryClick(event) {

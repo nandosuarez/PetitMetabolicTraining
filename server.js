@@ -5,6 +5,8 @@ const path = require("path");
 const officeCrypto = require("officecrypto-tool");
 const XLSX = require("xlsx");
 const { query, withClient, checkConnection } = require("./server/db");
+const { adjustCash, withLockedCash, adjustStock, listActivePaymentMethodsFromClient,
+  calculatePaymentBoxBalancesFromClient } = require("./server/adjustments");
 const {
   fetchWodBusterPayments,
   getWodBusterConfigStatus,
@@ -1512,6 +1514,7 @@ app.get("/api/bootstrap", asyncHandler(async (req, res) => {
     athleteResult,
     collectionResult,
     transferResult,
+    adjustmentResult,
     programmingMethods,
     programmingExercises,
     classPrograms,
@@ -1620,6 +1623,14 @@ app.get("/api/bootstrap", asyncHandler(async (req, res) => {
         order by bt.transfer_date desc, bt.created_at desc, bt.id desc
       `
     ),
+    query(`
+      select a.id, a.payment_method, a.balance_before, a.balance_after, a.reason,
+        a.created_at, (a.created_at at time zone 'America/Bogota')::date::text as adjustment_date,
+        coalesce(nullif(u.full_name, ''), u.username) as registered_by_name
+      from box_balance_adjustments a
+      join app_users u on u.id = a.registered_by_user_id
+      order by a.created_at desc, a.id desc
+    `),
     hasProgrammingAccess ? listProgrammingMethods() : Promise.resolve([]),
     hasProgrammingAccess ? listProgrammingExercises() : Promise.resolve([]),
     hasProgrammingAccess ? listClassPrograms() : Promise.resolve([]),
@@ -1836,6 +1847,16 @@ app.get("/api/bootstrap", asyncHandler(async (req, res) => {
     athletes: athleteResult.rows.map(mapProgrammingAthleteRow),
     collections: collectionResult.rows.map(mapCollectionRow),
     boxTransfers: transferResult.rows.map(mapBoxTransferRow),
+    boxAdjustments: adjustmentResult.rows.map((row) => ({
+      id: row.id,
+      boxName: row.payment_method,
+      before: Number(row.balance_before),
+      after: Number(row.balance_after),
+      reason: row.reason,
+      date: row.adjustment_date,
+      createdAt: row.created_at,
+      registeredBy: row.registered_by_name,
+    })),
     programmingMethods,
     programmingExercises,
     classPrograms,
@@ -3409,11 +3430,25 @@ app.patch(
   })
 );
 
+app.post("/api/box-adjustments", requireAdmin, asyncHandler(async (req, res) => {
+  const result = await withClient((client) => adjustCash(client, req.body, req.authUser.id));
+  res.status(201).json(result);
+}));
+
+app.post("/api/inventory/products/:id/count", requireAdmin, asyncHandler(async (req, res) => {
+  const productId = Number(req.params.id);
+  if (!Number.isSafeInteger(productId) || productId <= 0) {
+    throw httpError(400, "Producto inválido.");
+  }
+  const result = await withClient((client) => adjustStock(client, productId, req.body, req.authUser.id));
+  res.status(201).json(result);
+}));
+
 app.post("/api/box-transfers", requireOperationalWriteAccess, asyncHandler(async (req, res) => {
   const payload = normalizeBoxTransferPayload(req.body);
   validateBoxTransferPayload(payload);
 
-  const transferRow = await withClient(async (client) => {
+  const transferRow = await withClient((client) => withLockedCash(client, async () => {
     const methods = await listActivePaymentMethodsFromClient(client);
 
     if (!methods.includes(payload.sourcePaymentMethod)) {
@@ -3458,7 +3493,7 @@ app.post("/api/box-transfers", requireOperationalWriteAccess, asyncHandler(async
     );
 
     return result.rows[0];
-  });
+  }));
 
   res.status(201).json(
     mapBoxTransferRow({
@@ -8057,110 +8092,6 @@ function mapClassProgramRow(row, items = [], enrollments = []) {
   };
 }
 
-async function listActivePaymentMethodsFromClient(client) {
-  const result = await client.query(
-    `
-      select value
-      from catalog_items
-      where group_name = 'mediosPago'
-        and is_active = true
-      order by sort_order asc, value asc
-    `
-  );
-
-  return result.rows.map((row) => row.value);
-}
-
-async function calculatePaymentBoxBalancesFromClient(client) {
-  const [movementsResult, collectionsResult, transfersResult] = await Promise.all([
-    client.query(
-      `
-        select id, movement_type, payment_method, paid_amount
-        from movements
-        where paid_amount > 0
-      `
-    ),
-    client.query(
-      `
-        select
-          mc.movement_id,
-          mc.amount,
-          mc.payment_method,
-          m.movement_type
-        from movement_collections mc
-        join movements m
-          on m.id = mc.movement_id
-      `
-    ),
-    client.query(
-      `
-        select source_payment_method, target_payment_method, amount
-        from box_transfers
-      `
-    ),
-  ]);
-
-  const collectionTotalsByMovement = new Map();
-  const balances = {};
-
-  collectionsResult.rows.forEach((row) => {
-    const movementId = String(row.movement_id);
-    const amount = Number(row.amount || 0);
-    const paymentMethod = String(row.payment_method || "").trim();
-    const movementType = String(row.movement_type || "");
-
-    collectionTotalsByMovement.set(
-      movementId,
-      Number(collectionTotalsByMovement.get(movementId) || 0) + amount
-    );
-
-    if (paymentMethod) {
-      const signedAmount = movementType === "Ingreso" ? amount : amount * -1;
-      balances[paymentMethod] =
-        Number(balances[paymentMethod] || 0) + signedAmount;
-    }
-  });
-
-  movementsResult.rows.forEach((row) => {
-    const paymentMethod = String(row.payment_method || "").trim();
-    const paidAmount = Number(row.paid_amount || 0);
-
-    if (!paymentMethod || !(paidAmount > 0)) {
-      return;
-    }
-
-    const collectedAmount = Number(
-      collectionTotalsByMovement.get(String(row.id)) || 0
-    );
-    const directAmount = Math.max(paidAmount - collectedAmount, 0);
-
-    if (!(directAmount > 0)) {
-      return;
-    }
-
-    const signedAmount =
-      row.movement_type === "Ingreso" ? directAmount : directAmount * -1;
-
-    balances[paymentMethod] = Number(balances[paymentMethod] || 0) + signedAmount;
-  });
-
-  transfersResult.rows.forEach((row) => {
-    const amount = Number(row.amount || 0);
-    const sourceMethod = String(row.source_payment_method || "").trim();
-    const targetMethod = String(row.target_payment_method || "").trim();
-
-    if (sourceMethod) {
-      balances[sourceMethod] = Number(balances[sourceMethod] || 0) - amount;
-    }
-
-    if (targetMethod) {
-      balances[targetMethod] = Number(balances[targetMethod] || 0) + amount;
-    }
-  });
-
-  return balances;
-}
-
 async function syncCatalogValueRename(client, group, previousValue, nextValue) {
   if (!previousValue || !nextValue || previousValue === nextValue) {
     return;
@@ -8198,6 +8129,10 @@ async function syncCatalogValueRename(client, group, previousValue, nextValue) {
 
   if (group === "mediosPago") {
     await Promise.all([
+      client.query(
+        "update box_balance_adjustments set payment_method = $2 where payment_method = $1",
+        [previousValue, nextValue]
+      ),
       client.query(
         `
           update movements
@@ -10500,6 +10435,23 @@ app.use((error, _req, res, _next) => {
 
 async function start() {
   await checkConnection();
+  await query(`
+    create table if not exists box_balance_adjustments (
+      id bigserial primary key,
+      payment_method text not null,
+      balance_before numeric(16, 2) not null,
+      balance_after numeric(14, 2) not null check (balance_after >= 0),
+      reason text not null check (length(trim(reason)) between 1 and 500),
+      registered_by_user_id bigint not null references app_users(id),
+      created_at timestamptz not null default now(),
+      check (balance_before <> balance_after)
+    )
+  `);
+  await query(`
+    alter table inventory_stock_movements
+      add column if not exists cost_before numeric(14, 2) not null default 0,
+      add column if not exists cost_after numeric(14, 2) not null default 0
+  `);
   await ensureClientRoleColumns();
   await ensureInventoryDecimalColumns();
   await ensureUserActivitiesSchema();

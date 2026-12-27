@@ -605,6 +605,32 @@ button {
   background: rgba(255, 255, 255, 0.48);
 }
 
+[data-reconcile] {
+  margin-bottom: 14px;
+}
+
+#reconcile-dialog {
+  width: min(480px, 92vw);
+  max-height: 90dvh;
+  overflow: auto;
+  border: 0;
+  margin: auto;
+  color: inherit;
+  background: white;
+}
+
+#reconcile-dialog::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+#reconcile-error {
+  color: #a52216;
+}
+
+#reconcile-error:empty {
+  display: none;
+}
+
 .panel-head {
   display: flex;
   justify-content: space-between;

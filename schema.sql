@@ -424,6 +424,17 @@ alter table movements
   add constraint movements_movement_type_check
   check (movement_type in ('Ingreso', 'Gasto', 'Costo'));
 
+create table if not exists box_balance_adjustments (
+  id bigserial primary key,
+  payment_method text not null,
+  balance_before numeric(16, 2) not null,
+  balance_after numeric(14, 2) not null check (balance_after >= 0),
+  reason text not null check (length(trim(reason)) between 1 and 500),
+  registered_by_user_id bigint not null references app_users(id),
+  created_at timestamptz not null default now(),
+  check (balance_before <> balance_after)
+);
+
 create table if not exists box_transfers (
   id bigserial primary key,
   transfer_date date not null,
@@ -865,6 +876,8 @@ create table if not exists inventory_stock_movements (
   ),
   quantity numeric(14, 2) not null check (quantity > 0),
   unit_cost numeric(14, 2) not null default 0,
+  cost_before numeric(14, 2) not null default 0,
+  cost_after numeric(14, 2) not null default 0,
   stock_before numeric(14, 2) not null default 0,
   stock_after numeric(14, 2) not null default 0,
   reference text not null default '',

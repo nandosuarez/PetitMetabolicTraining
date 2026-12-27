@@ -1328,6 +1328,9 @@
           </section>
 
           <div id="box-panel-resumen" class="box-panel active">
+            <button class="ghost-button admin-only is-hidden" type="button" data-reconcile="box">
+              Ajustar saldo
+            </button>
             <div id="boxes-summary" class="stats-grid"></div>
 
             <div class="content-grid two-up align-start">
@@ -3441,6 +3444,9 @@
                   </label>
                 </div>
 
+                <button class="ghost-button admin-only is-hidden" type="button" data-reconcile="stock">
+                  Conteo físico
+                </button>
                 <div id="inventory-products-metrics" class="mini-stats"></div>
 
                 <div class="table-wrap">
@@ -3806,6 +3812,9 @@
                   </div>
                 </div>
 
+                <button class="ghost-button admin-only is-hidden" type="button" data-reconcile="stock">
+                  Conteo físico
+                </button>
                 <form id="inventory-movement-form" class="form-grid">
                   <label class="span-2">
                     Producto
@@ -4357,6 +4366,29 @@
       </main>
     </div>
 
+    <dialog id="reconcile-dialog" class="panel" aria-labelledby="reconcile-title">
+      <form id="reconcile-form" class="form-grid">
+        <h3 id="reconcile-title" class="span-2"></h3>
+        <label class="span-2">
+          <span id="reconcile-label"></span>
+          <select id="reconcile-item" required></select>
+        </label>
+        <label class="span-2">
+          <span id="reconcile-target-label"></span>
+          <input id="reconcile-target" type="number" min="0" step="0.01" required />
+        </label>
+        <div id="reconcile-preview" class="form-note span-2" aria-live="polite"></div>
+        <label class="span-2">
+          Motivo del ajuste
+          <textarea id="reconcile-reason" maxlength="500" rows="3" required></textarea>
+        </label>
+        <div id="reconcile-error" class="span-2" role="alert"></div>
+        <div class="form-actions span-2">
+          <button class="primary-button" type="submit" disabled>Confirmar ajuste</button>
+          <button class="ghost-button" type="button" id="reconcile-cancel">Cancelar</button>
+        </div>
+      </form>
+    </dialog>
     <script src="./app.js"></script>
     <script src="./app.overrides.js"></script>
     <script src="./app.orders.js"></script>
