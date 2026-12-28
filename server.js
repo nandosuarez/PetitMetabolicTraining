@@ -6,7 +6,8 @@ const officeCrypto = require("officecrypto-tool");
 const XLSX = require("xlsx");
 const { query, withClient, checkConnection } = require("./server/db");
 const { adjustCash, withLockedCash, adjustStock, listActivePaymentMethodsFromClient,
-  calculatePaymentBoxBalancesFromClient } = require("./server/adjustments");
+  calculatePaymentBoxBalancesFromClient, submitClosure, reviewClosure } = require("./server/adjustments");
+const { lockActiveMovement, voidMovement, voidTransfer, revertMovementInventoryLink } = require("./server/voids");
 const {
   fetchWodBusterPayments,
   getWodBusterConfigStatus,
@@ -1515,6 +1516,8 @@ app.get("/api/bootstrap", asyncHandler(async (req, res) => {
     collectionResult,
     transferResult,
     adjustmentResult,
+    closureResult,
+    voidResult,
     programmingMethods,
     programmingExercises,
     classPrograms,
@@ -1545,7 +1548,8 @@ app.get("/api/bootstrap", asyncHandler(async (req, res) => {
         from movements m
         left join app_users u
           on u.id = m.registered_by_user_id
-        ${isAssistantOperative ? "where m.created_at >= now() - interval '24 hours'" : ""}
+        where m.voided_at is null
+        ${isAssistantOperative ? "and m.created_at >= now() - interval '24 hours'" : ""}
         order by m.movement_date desc, m.updated_at desc, m.id desc
       `
     ),
@@ -1558,6 +1562,7 @@ app.get("/api/bootstrap", asyncHandler(async (req, res) => {
         from movements m
         left join app_users u
           on u.id = m.registered_by_user_id
+        where m.voided_at is null
         order by m.movement_date desc, m.updated_at desc, m.id desc
       `
     ),
@@ -1570,7 +1575,7 @@ app.get("/api/bootstrap", asyncHandler(async (req, res) => {
         from movements m
         left join app_users u
           on u.id = m.registered_by_user_id
-        where m.balance_due > 0
+        where m.balance_due > 0 and m.voided_at is null
         order by m.movement_date desc, m.updated_at desc, m.id desc
       `
     ),
@@ -1606,6 +1611,7 @@ app.get("/api/bootstrap", asyncHandler(async (req, res) => {
           coalesce(nullif(u.full_name, ''), u.username) as registered_by_name,
           u.username as registered_by_username
         from movement_collections mc
+        join movements m on m.id = mc.movement_id and m.voided_at is null
         join app_users u
           on u.id = mc.registered_by_user_id
         order by mc.collection_date desc, mc.created_at desc, mc.id desc
@@ -1620,6 +1626,7 @@ app.get("/api/bootstrap", asyncHandler(async (req, res) => {
         from box_transfers bt
         join app_users u
           on u.id = bt.registered_by_user_id
+        where bt.voided_at is null
         order by bt.transfer_date desc, bt.created_at desc, bt.id desc
       `
     ),
@@ -1631,6 +1638,32 @@ app.get("/api/bootstrap", asyncHandler(async (req, res) => {
       join app_users u on u.id = a.registered_by_user_id
       order by a.created_at desc, a.id desc
     `),
+    userHasOperationalWriteAccess(req.authUser) ? query(`
+      select c.id, c.payment_method as "boxName", c.closure_date::text as date,
+        c.expected, c.counted, c.notes, c.status, c.created_at as "createdAt",
+        c.reviewed_at as "reviewedAt", c.review_reason as "reviewReason",
+        c.adjustment_id as "adjustmentId",
+        coalesce(nullif(u.full_name,''), u.username) as "registeredBy",
+        coalesce(nullif(r.full_name,''), r.username) as "reviewedBy"
+      from box_closures c join app_users u on u.id = c.registered_by_user_id
+      left join app_users r on r.id = c.reviewed_by_user_id
+      order by (c.status = 'pending') desc, c.created_at desc, c.id desc
+    `) : Promise.resolve({ rows: [] }),
+    hasInventoryAccess ? query(`
+      select v.*, coalesce(nullif(u.full_name,''), u.username) as "voidedBy"
+      from (
+        select id, movement_type as kind, movement_date::text as date, total_amount as amount,
+          concat_ws(' · ', client_name, category, description, payment_method) as detail,
+          voided_at as "voidedAt", void_reason as reason, voided_by_user_id
+        from movements where voided_at is not null
+        union all
+        select id, 'Traslado', transfer_date::text, amount,
+          concat_ws(' · ', source_payment_method, target_payment_method, notes),
+          voided_at, void_reason, voided_by_user_id
+        from box_transfers where voided_at is not null
+      ) v join app_users u on u.id = v.voided_by_user_id
+      order by v."voidedAt" desc, v.id desc
+    `) : Promise.resolve({ rows: [] }),
     hasProgrammingAccess ? listProgrammingMethods() : Promise.resolve([]),
     hasProgrammingAccess ? listProgrammingExercises() : Promise.resolve([]),
     hasProgrammingAccess ? listClassPrograms() : Promise.resolve([]),
@@ -1691,13 +1724,14 @@ app.get("/api/bootstrap", asyncHandler(async (req, res) => {
       ? query(
           `
             select
-              ism.*,
+              ism.*, m.voided_at as source_voided_at,
               ip.name as product_name,
               ip.area as product_area,
               ip.unit_name as product_unit_name,
               coalesce(nullif(u.full_name, ''), u.username) as registered_by_name,
               u.username as registered_by_username
             from inventory_stock_movements ism
+            left join movements m on m.id = ism.source_movement_id
             join inventory_products ip
               on ip.id = ism.inventory_product_id
             join app_users u
@@ -1801,6 +1835,7 @@ app.get("/api/bootstrap", asyncHandler(async (req, res) => {
                 left join app_users cmu
                   on cmu.id = cm.registered_by_user_id
                 where wp.status = 'pending_review'
+                  and cm.voided_at is null
                   and wp.paid_at is not null
                   and cm.business_line = 'Gimnasio'
                   and cm.movement_type = 'Ingreso'
@@ -1847,6 +1882,8 @@ app.get("/api/bootstrap", asyncHandler(async (req, res) => {
     athletes: athleteResult.rows.map(mapProgrammingAthleteRow),
     collections: collectionResult.rows.map(mapCollectionRow),
     boxTransfers: transferResult.rows.map(mapBoxTransferRow),
+    boxClosures: closureResult.rows,
+    voidHistory: voidResult.rows,
     boxAdjustments: adjustmentResult.rows.map((row) => ({
       id: row.id,
       boxName: row.payment_method,
@@ -2379,7 +2416,7 @@ app.put("/api/movements/:id", requireOperationalWriteAccess, asyncHandler(async 
     `
       select *
       from movements
-      where id = $1
+      where id = $1 and voided_at is null
       limit 1
     `,
     [movementId]
@@ -2420,6 +2457,7 @@ app.put("/api/movements/:id", requireOperationalWriteAccess, asyncHandler(async 
     await client.query("begin");
 
     try {
+      await lockActiveMovement(client, movementId);
       await assertMovementInventoryProductSelection(client, payload, {
         allowInactiveInventoryProductId:
           previousSnapshot.inventoryProductId || 0,
@@ -2578,48 +2616,9 @@ app.put("/api/movements/:id", requireOperationalWriteAccess, asyncHandler(async 
 app.delete("/api/movements/:id", requireAdmin, asyncHandler(async (req, res) => {
   const movementId = Number(req.params.id);
   await assertMovementMutationAllowed(req.authUser, movementId);
-
-  const movementResult = await query(
-    `
-      select movement_type
-      from movements
-      where id = $1
-      limit 1
-    `,
-    [movementId]
-  );
-
-  if (!movementResult.rows.length) {
-    return res.status(404).json({ error: "Movimiento no encontrado." });
-  }
-
-  const deletedId = await withClient(async (client) => {
-    await client.query("begin");
-
-    try {
-      await revertMovementInventoryLink(client, movementId);
-
-      const result = await client.query(
-        "delete from movements where id = $1 returning id",
-        [movementId]
-      );
-
-      if (!result.rows.length) {
-        throw httpError(404, "Movimiento no encontrado.");
-      }
-
-      await client.query("commit");
-      return Number(result.rows[0].id);
-    } catch (error) {
-      await client.query("rollback");
-      throw error;
-    }
-  });
-
-  if (!deletedId) {
-    return res.status(404).json({ error: "Movimiento no encontrado." });
-  }
-
+  await withClient((client) => withLockedCash(client, () =>
+    voidMovement(client, movementId, req.body?.reason, req.authUser.id)
+  ));
   res.status(204).send();
 }));
 
@@ -2637,7 +2636,7 @@ app.post("/api/movements/:id/collections", requireOperationalWriteAccess, asyncH
     `
       select *
       from movements
-      where id = $1
+      where id = $1 and voided_at is null
       limit 1
     `,
     [movementId]
@@ -2715,6 +2714,12 @@ app.post("/api/movements/:id/collections", requireOperationalWriteAccess, asyncH
     await client.query("begin");
 
     try {
+      const locked = await lockActiveMovement(client, movementId);
+      if (Number(locked.paid_amount) !== Number(movementRow.paid_amount) ||
+          Number(locked.total_amount) !== Number(movementRow.total_amount) ||
+          locked.payment_method !== movementRow.payment_method || locked.movement_type !== movementRow.movement_type) {
+        throw httpError(409, "El movimiento cambió. Recarga antes de registrar el abono.");
+      }
       const collectionResult = await client.query(
         `
           insert into movement_collections (
@@ -2834,7 +2839,7 @@ app.patch(
 
         if (entryType === "movement") {
           const movementResult = await client.query(
-            "select * from movements where id = $1 for update",
+            "select * from movements where id = $1 and voided_at is null for update",
             [sourceId]
           );
           movementRow = movementResult.rows[0] || null;
@@ -2893,7 +2898,7 @@ app.patch(
               select mc.*, m.paid_amount
               from movement_collections mc
               join movements m on m.id = mc.movement_id
-              where mc.id = $1
+              where mc.id = $1 and m.voided_at is null
               for update of mc, m
             `,
             [sourceId]
@@ -3388,9 +3393,7 @@ app.patch(
           }
 
           if (orderRow.movement_id) {
-            await client.query("delete from movements where id = $1", [
-              orderRow.movement_id,
-            ]);
+            await voidMovement(client, orderRow.movement_id, "Cancelación del pedido #" + orderId, req.authUser.id);
           }
         }
 
@@ -3429,6 +3432,18 @@ app.patch(
     });
   })
 );
+
+app.post("/api/box-closures", requireOperationalWriteAccess, asyncHandler(async (req, res) => {
+  const result = await withClient((client) => submitClosure(client, req.body, req.authUser.id));
+  res.status(201).json(result);
+}));
+
+app.patch("/api/box-closures/:id", requireAdmin, asyncHandler(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id <= 0) throw httpError(400, "Cierre inválido.");
+  const result = await withClient((client) => reviewClosure(client, id, req.body, req.authUser.id));
+  res.json(result);
+}));
 
 app.post("/api/box-adjustments", requireAdmin, asyncHandler(async (req, res) => {
   const result = await withClient((client) => adjustCash(client, req.body, req.authUser.id));
@@ -3512,14 +3527,7 @@ app.delete("/api/box-transfers/:id", requireAdmin, asyncHandler(async (req, res)
     return res.status(400).json({ error: "Traslado invalido." });
   }
 
-  const result = await query(
-    "delete from box_transfers where id = $1 returning id",
-    [transferId]
-  );
-
-  if (!result.rows.length) {
-    return res.status(404).json({ error: "Traslado no encontrado." });
-  }
+  await withClient((client) => voidTransfer(client, transferId, req.body?.reason, req.authUser.id));
 
   res.status(204).send();
 }));
@@ -5519,6 +5527,7 @@ async function findAutomaticWodBusterMovementMatch(client, payment) {
       select m.*
       from movements m
       where m.business_line = 'Gimnasio'
+        and m.voided_at is null
         and m.movement_type = 'Ingreso'
         and m.movement_date = $1
         and coalesce(m.source_system, 'manual') <> 'wodbuster'
@@ -5758,7 +5767,7 @@ async function matchWodBusterPaymentToMovement(
           from movements m
           left join app_users u
             on u.id = m.registered_by_user_id
-          where m.id = $1
+          where m.id = $1 and m.voided_at is null
           for update of m
         `,
         [movementId]
@@ -7223,6 +7232,7 @@ async function loadMovementKeys(client) {
         total_amount,
         paid_amount
       from movements
+      where voided_at is null
     `
   );
 
@@ -8129,6 +8139,7 @@ async function syncCatalogValueRename(client, group, previousValue, nextValue) {
 
   if (group === "mediosPago") {
     await Promise.all([
+      client.query("update box_closures set payment_method = $2 where payment_method = $1", [previousValue, nextValue]),
       client.query(
         "update box_balance_adjustments set payment_method = $2 where payment_method = $1",
         [previousValue, nextValue]
@@ -8402,66 +8413,6 @@ async function getBusinessProductInventoryProfile(
   };
 }
 
-async function revertMovementInventoryLink(client, movementId) {
-  const linkResult = await client.query(
-    `
-      select
-        ism.*,
-        ip.name as product_name,
-        ip.current_stock,
-        ip.cost_price
-      from inventory_stock_movements ism
-      join inventory_products ip
-        on ip.id = ism.inventory_product_id
-      where ism.source_movement_id = $1
-      limit 1
-      for update of ism, ip
-    `,
-    [movementId]
-  );
-
-  if (!linkResult.rows.length) {
-    return null;
-  }
-
-  const linkRow = linkResult.rows[0];
-  const delta = Number(
-    (
-      Number(linkRow.stock_after || 0) - Number(linkRow.stock_before || 0)
-    ).toFixed(2)
-  );
-  const currentStock = Number(linkRow.current_stock || 0);
-  const revertedStock = Number((currentStock - delta).toFixed(2));
-
-  if (revertedStock < 0) {
-    throw httpError(
-      400,
-      `No se puede modificar este movimiento porque el inventario de ${linkRow.product_name} ya fue consumido y quedaria negativo.`
-    );
-  }
-
-  await client.query(
-    `
-      update inventory_products
-      set
-        current_stock = $2,
-        updated_at = now()
-      where id = $1
-    `,
-    [Number(linkRow.inventory_product_id), revertedStock]
-  );
-
-  await client.query(
-    `
-      delete from inventory_stock_movements
-      where id = $1
-    `,
-    [Number(linkRow.id)]
-  );
-
-  return linkRow;
-}
-
 async function applyMovementInventoryLink(client, movementId, payload, authUserId) {
   if (normalizeMovementInventoryEffect(payload.inventoryEffect) === "ninguno") {
     return null;
@@ -8630,74 +8581,6 @@ function buildInventoryLinksFromMovementPayload(payload, businessProductProfile 
   });
 
   return links;
-}
-
-async function revertMovementInventoryLink(client, movementId) {
-  const linkResult = await client.query(
-    `
-      select
-        ism.*,
-        ip.name as product_name,
-        ip.current_stock,
-        ip.cost_price
-      from inventory_stock_movements ism
-      join inventory_products ip
-        on ip.id = ism.inventory_product_id
-      where ism.source_movement_id = $1
-      order by ism.id desc
-      for update of ism, ip
-    `,
-    [movementId]
-  );
-
-  if (!linkResult.rows.length) {
-    return [];
-  }
-
-  const currentStocks = new Map();
-
-  for (const linkRow of linkResult.rows) {
-    const productId = Number(linkRow.inventory_product_id || 0);
-    const delta = Number(
-      (
-        Number(linkRow.stock_after || 0) - Number(linkRow.stock_before || 0)
-      ).toFixed(2)
-    );
-    const currentStock = currentStocks.has(productId)
-      ? Number(currentStocks.get(productId) || 0)
-      : Number(linkRow.current_stock || 0);
-    const revertedStock = Number((currentStock - delta).toFixed(2));
-
-    if (revertedStock < 0) {
-      throw httpError(
-        400,
-        `No se puede modificar este movimiento porque el inventario de ${linkRow.product_name} ya fue consumido y quedaria negativo.`
-      );
-    }
-
-    await client.query(
-      `
-        update inventory_products
-        set
-          current_stock = $2,
-          updated_at = now()
-        where id = $1
-      `,
-      [productId, revertedStock]
-    );
-
-    currentStocks.set(productId, revertedStock);
-  }
-
-  await client.query(
-    `
-      delete from inventory_stock_movements
-      where source_movement_id = $1
-    `,
-    [movementId]
-  );
-
-  return linkResult.rows;
 }
 
 async function applyMovementInventoryLink(
@@ -9253,6 +9136,8 @@ function mapInventoryStockMovementRow(row) {
     id: Number(row.id || 0),
     inventoryProductId: Number(row.inventory_product_id || 0),
     sourceMovementId: Number(row.source_movement_id || 0),
+    sourceVoided: Boolean(row.source_voided_at),
+    reversalOfId: Number(row.reversal_of_id || 0),
     productName: row.product_name || "",
     productArea: row.product_area || "",
     productUnitName: row.product_unit_name || "",
@@ -10454,6 +10339,7 @@ async function start() {
   `);
   await ensureClientRoleColumns();
   await ensureInventoryDecimalColumns();
+  await query(require("node:fs").readFileSync(path.join(__dirname, "server", "cash-controls.sql"), "utf8"));
   await ensureUserActivitiesSchema();
   await ensureMerchandiseOrdersSchema();
   await ensureProgrammingExerciseFamiliesConstraint();

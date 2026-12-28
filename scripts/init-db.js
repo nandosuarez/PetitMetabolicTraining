@@ -10,6 +10,7 @@ async function main() {
 
   await withClient(async (client) => {
     await client.query(schemaSql);
+    await client.query(fs.readFileSync(path.join(__dirname, "..", "server", "cash-controls.sql"), "utf8"));
   });
 
   console.log("Base de datos inicializada correctamente.");

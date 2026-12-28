@@ -10,11 +10,16 @@ function cents(value, allowNegative = false) {
   return Math.round(Number(raw) * 100);
 }
 
-function prepareAdjustment(body, current) {
-  const reason = typeof body?.reason === "string" ? body.reason.trim() : "";
+function requiredReason(value) {
+  const reason = typeof value === "string" ? value.trim() : "";
   if (!reason || reason.length > 500) {
     throw error(400, "Escribe un motivo de hasta 500 caracteres.");
   }
+  return reason;
+}
+
+function prepareAdjustment(body, current) {
+  const reason = requiredReason(body?.reason);
   const target = cents(body.target);
   const before = Math.round(Number(current) * 100);
   if (cents(body.expected, true) !== before) {
@@ -43,7 +48,7 @@ async function withLockedCash(client, work) {
     // Ordinary payment writes must not slip between reading the balance and saving the difference.
     await client.query("set local lock_timeout = '5s'");
     await client.query(`lock table movements, movement_collections, box_transfers,
-      box_balance_adjustments in share row exclusive mode`);
+      box_balance_adjustments, box_closures in share row exclusive mode`);
     return work();
   });
 }
@@ -97,11 +102,13 @@ async function calculatePaymentBoxBalancesFromClient(client) {
       select m.payment_method, greatest(m.paid_amount - coalesce(c.total, 0), 0)
         * case when m.movement_type = 'Ingreso' then 1 else -1 end as amount
       from movements m left join collections c on c.movement_id = m.id
+      where m.voided_at is null
       union all
       select mc.payment_method, mc.amount * case when m.movement_type = 'Ingreso' then 1 else -1 end
       from movement_collections mc join movements m on m.id = mc.movement_id
-      union all select source_payment_method, -amount from box_transfers
-      union all select target_payment_method, amount from box_transfers
+      where m.voided_at is null
+      union all select source_payment_method, -amount from box_transfers where voided_at is null
+      union all select target_payment_method, amount from box_transfers where voided_at is null
       union all select payment_method, balance_after - balance_before from box_balance_adjustments
     )
     select trim(payment_method) as box, sum(amount) as balance
@@ -110,26 +117,85 @@ async function calculatePaymentBoxBalancesFromClient(client) {
   return Object.fromEntries(rows.map((row) => [row.box, Number(row.balance)]));
 }
 
+async function getActiveBalance(client, box) {
+  if (!(await listActivePaymentMethodsFromClient(client)).includes(box)) {
+    throw error(400, "Selecciona una caja activa.");
+  }
+  return (await calculatePaymentBoxBalancesFromClient(client))[box] ?? 0;
+}
+
+async function recordAdjustment(client, box, change, userId) {
+  const { rows: [record] } = await client.query(
+    `insert into box_balance_adjustments
+      (payment_method, balance_before, balance_after, reason, registered_by_user_id)
+      values ($1, $2, $3, $4, $5) returning id, created_at`,
+    [box, change.before, change.after, change.reason, userId]
+  );
+  return { id: record.id, createdAt: record.created_at, ...change };
+}
+
 async function adjustCash(client, body, userId) {
   return withLockedCash(client, async () => {
     const box = body?.boxName;
-    const methods = await listActivePaymentMethodsFromClient(client);
-    if (!methods.includes(box)) {
-      throw error(400, "Selecciona una caja activa.");
+    return recordAdjustment(client, box, prepareAdjustment(body, await getActiveBalance(client, box)), userId);
+  });
+}
+
+async function submitClosure(client, body, userId) {
+  return withLockedCash(client, async () => {
+    const box = body?.boxName;
+    const current = await getActiveBalance(client, box);
+    const counted = cents(body.counted);
+    if (cents(body.expected, true) !== cents(current, true)) {
+      throw error(409, "El saldo cambió. Recarga y revisa el conteo.");
     }
-    const balances = await calculatePaymentBoxBalancesFromClient(client);
-    const change = prepareAdjustment(body, balances[box] ?? 0);
+    const notes = typeof body.notes === "string" ? body.notes.trim() : "";
+    if (notes.length > 500) throw error(400, "La nota admite hasta 500 caracteres.");
     const { rows: [record] } = await client.query(
-      `insert into box_balance_adjustments
-        (payment_method, balance_before, balance_after, reason, registered_by_user_id)
-        values ($1, $2, $3, $4, $5) returning id, created_at`,
-      [box, change.before, change.after, change.reason, userId]
+      `insert into box_closures (payment_method, expected, counted, notes, registered_by_user_id)
+       select $1, $2, $3, $4, $5
+       where not exists (
+         select 1 from box_closures where payment_method = $1
+           and (status = 'pending' or (status = 'approved' and closure_date = (now() at time zone 'America/Bogota')::date))
+       ) returning id`,
+      [box, current, counted / 100, notes, userId]
     );
-    return { id: record.id, createdAt: record.created_at, ...change };
+    if (!record) throw error(409, "Esta caja ya tiene un cierre pendiente o aprobado hoy.");
+    return record;
+  });
+}
+
+async function reviewClosure(client, id, body, userId) {
+  return withLockedCash(client, async () => {
+    const { rows: [record] } = await client.query("select * from box_closures where id = $1 for update", [id]);
+    if (!record || record.status !== "pending") throw error(409, "El cierre no está pendiente.");
+    const status = body?.status;
+    if (!["approved", "rejected"].includes(status)) throw error(400, "Decisión inválida.");
+    let adjustmentId = null;
+    let reason = "";
+    if (status === "rejected") {
+      reason = requiredReason(body.reason);
+    } else {
+      const current = await getActiveBalance(client, record.payment_method);
+      if (cents(current, true) !== cents(record.expected, true)) {
+        throw error(409, "El saldo cambió desde el conteo. Rechaza este cierre y solicita uno nuevo.");
+      }
+      if (cents(record.counted) !== cents(current, true)) {
+        reason = requiredReason(body.reason);
+        const change = prepareAdjustment({ expected: record.expected, target: record.counted, reason }, current);
+        adjustmentId = (await recordAdjustment(client, record.payment_method, change, userId)).id;
+      }
+    }
+    await client.query(
+      `update box_closures set status = $2, reviewed_at = now(), reviewed_by_user_id = $3,
+        review_reason = $4, adjustment_id = $5 where id = $1`,
+      [id, status, userId, reason, adjustmentId]
+    );
+    return { id, status, adjustmentId };
   });
 }
 
 module.exports = {
-  prepareAdjustment, withLockedCash, adjustStock, adjustCash,
+  prepareAdjustment, withLockedCash, adjustStock, adjustCash, requiredReason, submitClosure, reviewClosure,
   listActivePaymentMethodsFromClient, calculatePaymentBoxBalancesFromClient,
 };

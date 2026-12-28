@@ -43,6 +43,7 @@ async function readFinancialAnalysis(query, filters) {
           where mc.movement_id = m.id
         ) collection_totals on true
         where m.movement_date between $1::date and $2::date
+          and m.voided_at is null
           and ($3::text = '' or m.business_line = $3)
         order by m.movement_date asc, m.id asc
       `,
@@ -65,6 +66,7 @@ async function readFinancialAnalysis(query, filters) {
         left join app_users u
           on u.id = mc.registered_by_user_id
         where mc.collection_date between $1::date and $2::date
+          and m.voided_at is null
           and ($3::text = '' or m.business_line = $3)
         order by mc.collection_date asc, mc.id asc
       `,
@@ -79,6 +81,7 @@ async function readFinancialAnalysis(query, filters) {
         left join app_users u
           on u.id = bt.registered_by_user_id
         where bt.transfer_date between $1::date and $2::date
+          and bt.voided_at is null
         order by bt.transfer_date asc, bt.id asc
       `,
       [filters.from, filters.to]

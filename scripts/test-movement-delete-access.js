@@ -17,7 +17,9 @@ let movementId = 0;
 async function deleteMovement(token, id) {
   const response = await fetch(`${baseUrl}/api/movements/${id}`, {
     method: "DELETE",
+    body: JSON.stringify({ reason: "Prueba de anulación" }),
     headers: {
+      "Content-Type": "application/json",
       Cookie: `petit_session=${encodeURIComponent(token)}`,
     },
   });
@@ -26,7 +28,7 @@ async function deleteMovement(token, id) {
 }
 
 async function movementExists(id) {
-  const result = await query("select 1 from movements where id = $1", [id]);
+  const result = await query("select 1 from movements where id = $1 and voided_at is null", [id]);
   return result.rows.length > 0;
 }
 
@@ -94,10 +96,16 @@ async function main() {
       adminDelete.payload.error || "El administrador no pudo eliminar el movimiento."
     );
   }
-  movementId = 0;
+  const audit = await query(
+    "select void_reason, voided_by_user_id, voided_at from movements where id = $1", [movementId]
+  );
+  const row = audit.rows[0];
+  if (!row?.voided_at || !row.voided_by_user_id || row.void_reason !== "Prueba de anulación") {
+    throw new Error("La anulación no conservó el movimiento y su auditoría.");
+  }
 
   console.log(
-    "Prueba de eliminación OK: asistente bloqueado y administrador autorizado."
+    "Prueba de anulación OK: asistente bloqueado y administrador autorizado."
   );
 }
 

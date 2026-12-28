@@ -2128,8 +2128,8 @@
                       class="table-button danger icon-button"
                       type="button"
                       data-purchase-delete-id="${item.id}"
-                      title="Eliminar ${escapeHtml(item.tipo.toLowerCase())}"
-                      aria-label="Eliminar ${escapeHtml(item.tipo.toLowerCase())}"
+                      title="Anular ${escapeHtml(item.tipo.toLowerCase())}"
+                      aria-label="Anular ${escapeHtml(item.tipo.toLowerCase())}"
                     >
                       <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                         <path d="M4 7h16"></path>
@@ -2243,26 +2243,17 @@
 
     if (!isAdminUser() || !["Costo", "Gasto"].includes(movement?.tipo)) {
       purchaseElements.feedback.textContent =
-        "Solo el administrador puede eliminar movimientos de costos o gastos.";
-      return;
-    }
-
-    const confirmed = window.confirm(
-      `Deseas eliminar este ${String(movement.tipo || "movimiento").toLowerCase()}? Tambien se reversara cualquier movimiento de inventario relacionado. Esta accion no se puede deshacer.`
-    );
-    if (!confirmed) {
+        "Solo el administrador puede anular movimientos de costos o gastos.";
       return;
     }
 
     try {
-      await apiRequest(`/api/movements/${movement.id}`, {
-        method: "DELETE",
-      });
+      if (!await requestVoid(`/api/movements/${movement.id}`, `el ${movement.tipo.toLowerCase()} #${movement.id}`)) return;
       await loadBootstrap();
       switchView("movimientos");
       setMovementPanel("compras");
       purchaseElements.feedback.textContent =
-        `${movement.tipo} eliminado y movimiento de inventario reversado correctamente.`;
+        `${movement.tipo} anulado. Se actualizaron los saldos y el inventario correspondiente.`;
     } catch (error) {
       purchaseElements.feedback.textContent = error.message;
     }

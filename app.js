@@ -19,6 +19,8 @@ const emptyState = {
   collections: [],
   boxTransfers: [],
   boxAdjustments: [],
+  boxClosures: [],
+  voidHistory: [],
   clients: [],
   athletes: [],
   users: [],
@@ -269,6 +271,8 @@ const elements = {
   boxPanels: {
     resumen: document.getElementById("box-panel-resumen"),
     traslados: document.getElementById("box-panel-traslados"),
+    cierres: document.getElementById("box-panel-cierres"),
+    anulaciones: document.getElementById("box-panel-anulaciones"),
     movimientos: document.getElementById("box-panel-movimientos"),
   },
   clientForm: document.getElementById("client-form"),
@@ -1198,6 +1202,7 @@ function bindEvents() {
   );
   addListener(elements.inventoryMovementQuery, "input", renderInventoryView);
   setupReconciliation();
+  setupClosures();
 }
 
 function addListener(element, eventName, handler) {
@@ -2037,7 +2042,8 @@ function setProgrammingPanel(panel) {
 }
 
 function normalizeBoxPanel(panel) {
-  return ["resumen", "traslados", "movimientos"].includes(panel)
+  if (panel === "anulaciones" && isAdminUser()) return panel;
+  return ["resumen", "traslados", "movimientos", "cierres"].includes(panel)
     ? panel
     : defaultBoxPanelForCurrentUser();
 }
@@ -2720,8 +2726,8 @@ function renderMovementsView() {
                         class="table-button danger icon-button"
                         type="button"
                         data-delete-id="${item.id}"
-                        title="Eliminar movimiento"
-                        aria-label="Eliminar movimiento"
+                        title="Anular movimiento"
+                        aria-label="Anular movimiento"
                       >
                         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                           <path d="M4 7h16"></path>
@@ -5447,7 +5453,8 @@ function renderInventoryStockMovementsTable() {
           <td>
             ${escapeHtml(item.reference || "Sin referencia")}
             ${item.notes ? `<div class="inline-hint">${escapeHtml(item.notes)}</div>` : ""}
-            ${item.reference === "Conteo físico" ? `<div class="inline-hint">${escapeHtml(formatDateTime(item.createdAt))}</div>` : ""}
+            ${item.sourceVoided && !item.reversalOfId ? '<div class="inline-hint">Anulado · ver reversión</div>' : ""}
+            ${item.reference === "Conteo físico" || item.reversalOfId ? `<div class="inline-hint">${escapeHtml(formatDateTime(item.createdAt))}</div>` : ""}
           </td>
           <td>${escapeHtml(item.registeredBy || "Sistema")}</td>
         </tr>
@@ -7731,8 +7738,8 @@ function renderBoxTransfersHistory() {
                       class="table-button danger icon-button"
                       type="button"
                       data-box-transfer-delete-id="${transfer.id}"
-                      title="Eliminar traslado"
-                      aria-label="Eliminar traslado"
+                      title="Anular traslado"
+                      aria-label="Anular traslado"
                     >
                       <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                         <path d="M4 7h16"></path>
@@ -7769,7 +7776,7 @@ async function handleBoxTransfersTableClick(event) {
 
   if (!isAdminUser()) {
     elements.boxTransferFeedback.textContent =
-      "Solo el administrador puede eliminar traslados entre cajas.";
+      "Solo el administrador puede anular traslados entre cajas.";
     return;
   }
 
@@ -7778,27 +7785,19 @@ async function handleBoxTransfersTableClick(event) {
   );
   if (!transfer) {
     elements.boxTransferFeedback.textContent =
-      "No encontramos el traslado que quieres eliminar.";
-    return;
-  }
-
-  const confirmed = window.confirm(
-    `¿Deseas eliminar el traslado de ${formatCurrency(transfer.amount)} desde ${transfer.sourcePaymentMethod} hacia ${transfer.targetPaymentMethod}? Esta acción ajustará los saldos de ambas cajas.`
-  );
-  if (!confirmed) {
+      "No encontramos el traslado que quieres anular.";
     return;
   }
 
   try {
-    await apiRequest(`/api/box-transfers/${transfer.id}`, {
-      method: "DELETE",
-    });
+    if (!await requestVoid(`/api/box-transfers/${transfer.id}`,
+      `el traslado de ${formatCurrency(transfer.amount)} desde ${transfer.sourcePaymentMethod} hacia ${transfer.targetPaymentMethod}`)) return;
     await loadBootstrap();
     switchView("cajas", {
       boxPanel: "traslados",
     });
     elements.boxTransferFeedback.textContent =
-      "Traslado eliminado y saldos de cajas actualizados correctamente.";
+      "Traslado anulado y saldos de cajas actualizados.";
   } catch (error) {
     elements.boxTransferFeedback.textContent = error.message;
   }
@@ -8084,15 +8083,8 @@ async function handleMovementTableClick(event) {
   }
 
   if (deleteId) {
-    const confirmed = window.confirm("Deseas eliminar este movimiento?");
-    if (!confirmed) {
-      return;
-    }
-
     try {
-      await apiRequest(`/api/movements/${deleteId}`, {
-        method: "DELETE",
-      });
+      if (!await requestVoid(`/api/movements/${deleteId}`, `el movimiento #${deleteId}`)) return;
       await loadBootstrap();
     } catch (error) {
       elements.movementFeedback.textContent = error.message;
@@ -13948,6 +13940,125 @@ function renderMonthlySalesCell(totalSales, collectedAmount, pendingAmount) {
   `;
 }
 
+async function requestVoid(url, label) {
+  if (!isAdminUser()) return false;
+  const reason = window.prompt(`Motivo para anular ${label}. Se conservará el historial y se revertirán sus efectos.`);
+  if (reason === null) return false;
+  if (!reason.trim() || reason.trim().length > 500) throw new Error("Escribe un motivo de hasta 500 caracteres.");
+  if (!window.confirm(`¿Confirmas la anulación de ${label}? Esta acción no se puede deshacer.`)) return false;
+  await apiRequest(url, { method: "DELETE", body: JSON.stringify({ reason: reason.trim() }) });
+  return true;
+}
+
+function setupClosures() {
+  const form = document.getElementById("closure-form");
+  const box = document.getElementById("closure-box");
+  const count = document.getElementById("closure-count");
+  const notes = document.getElementById("closure-notes");
+  const feedback = document.getElementById("closure-feedback");
+  let submitting = false;
+  box.addEventListener("change", () => {
+    count.value = "";
+    notes.value = "";
+    feedback.textContent = "";
+    updateClosurePreview();
+  });
+  count.addEventListener("input", updateClosurePreview);
+  async function save(url, method, body, message) {
+    if (submitting) return;
+    submitting = true;
+    feedback.textContent = "Guardando...";
+    try {
+      await apiRequest(url, { method, body: JSON.stringify(body) });
+      if (method === "POST") form.reset();
+      await loadBootstrap();
+      feedback.textContent = message;
+    } catch (error) {
+      feedback.textContent = error.message;
+    } finally {
+      submitting = false;
+    }
+  }
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (!canWriteOperations()) return;
+    const expected = box.selectedOptions[0]?.dataset.expected;
+    if (expected === undefined) return;
+    save("/api/box-closures", "POST", {
+      boxName: box.value, expected, counted: count.value, notes: notes.value.trim(),
+    }, "Conteo enviado a revisión. El saldo no ha cambiado.");
+  });
+  document.getElementById("closure-history").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-review-closure]");
+    if (!button || !isAdminUser() || submitting) return;
+    const item = state.boxClosures.find((row) => String(row.id) === button.dataset.reviewClosure);
+    if (!item || item.status !== "pending") return;
+    const status = button.dataset.decision;
+    const rejected = status === "rejected";
+    const delta = Number(item.counted) - Number(item.expected);
+    const action = rejected ? "Rechazar cierre" : delta ? `Aprobar ajuste de ${formatCurrency(delta)}` : "Aprobar sin ajuste";
+    const reason = rejected || delta ? window.prompt(`${item.boxName} · ${action}. Motivo:`) : "";
+    if (reason === null) return;
+    if ((rejected || delta) && !reason.trim()) {
+      feedback.textContent = "El motivo es obligatorio.";
+      return;
+    }
+    if (!window.confirm(`¿Confirmas: ${action} en ${item.boxName}?`)) return;
+    save(`/api/box-closures/${item.id}`, "PATCH", { status, reason },
+      rejected ? "Cierre rechazado. Puedes registrar un nuevo conteo." : "Cierre aprobado.");
+  });
+}
+
+function updateClosurePreview() {
+  const box = document.getElementById("closure-box");
+  const count = document.getElementById("closure-count");
+  const preview = document.getElementById("closure-preview");
+  const expected = box.selectedOptions[0]?.dataset.expected;
+  if (expected === undefined) {
+    preview.textContent = "Selecciona la caja que vas a contar.";
+    return;
+  }
+  preview.textContent = `Saldo esperado: ${formatCurrency(expected)}`;
+  if (count.value !== "" && count.validity.valid) {
+    const delta = count.valueAsNumber - Number(expected);
+    preview.textContent += ` · Diferencia: ${delta > 0 ? "+" : ""}${formatCurrency(delta)}`;
+  }
+}
+
+function renderClosures() {
+  const select = document.getElementById("closure-box");
+  const selected = select.value;
+  select.replaceChildren(new Option("Selecciona una caja", ""));
+  for (const box of getPaymentBoxSummaries().filter((item) => item.isActive)) {
+    const option = new Option(box.name, box.name);
+    option.dataset.expected = box.balance;
+    select.add(option);
+  }
+  if ([...select.options].some((option) => option.value === selected)) select.value = selected;
+  updateClosurePreview();
+  const labels = { pending: "Pendiente", approved: "Aprobado", rejected: "Rechazado" };
+  document.getElementById("closure-history").innerHTML = state.boxClosures.map((item) => {
+    const delta = Number(item.counted) - Number(item.expected);
+    return `<article class="form-note">
+      <strong>${escapeHtml(item.boxName)} · ${escapeHtml(formatDate(item.date))} · ${labels[item.status]}</strong>
+      <div>Esperado: ${formatCurrency(item.expected)} · Contado: ${formatCurrency(item.counted)} · Diferencia: ${delta > 0 ? "+" : ""}${formatCurrency(delta)}</div>
+      <div>${escapeHtml(item.registeredBy)} · ${escapeHtml(formatDateTime(item.createdAt))} · ${escapeHtml(item.notes)}</div>
+      ${item.reviewedAt ? `<div>Revisado por ${escapeHtml(item.reviewedBy)} · ${escapeHtml(formatDateTime(item.reviewedAt))} · ${escapeHtml(item.reviewReason || "Sin diferencia")}${item.adjustmentId ? " · Ajuste #" + item.adjustmentId : ""}</div>` : ""}
+      ${item.status === "pending" && isAdminUser() ? `<div class="form-actions">
+        <button type="button" class="primary-button" data-review-closure="${item.id}" data-decision="approved">${delta ? "Aprobar y ajustar" : "Aprobar"}</button>
+        <button type="button" class="ghost-button" data-review-closure="${item.id}" data-decision="rejected">Rechazar</button>
+      </div>` : ""}
+    </article>`;
+  }).join("") || '<div class="empty-state">No hay cierres registrados.</div>';
+  document.getElementById("void-history").innerHTML = state.voidHistory.map((item) => `
+    <article class="form-note">
+      <strong>${escapeHtml(item.kind)} #${item.id} · ${formatCurrency(item.amount)} · ${escapeHtml(formatDate(item.date))}</strong>
+      <div>${escapeHtml(item.detail)}</div>
+      <div>Anulado por ${escapeHtml(item.voidedBy)} · ${escapeHtml(formatDateTime(item.voidedAt))}</div>
+      <div>Motivo: ${escapeHtml(item.reason)}</div>
+    </article>`).join("") || '<div class="empty-state">No hay anulaciones registradas.</div>';
+}
+
 function setupReconciliation() {
   const dialog = document.getElementById("reconcile-dialog");
   const form = document.getElementById("reconcile-form");
@@ -14173,6 +14284,7 @@ async function handleBoxLedgerEditSubmit(event) {
 function renderBoxesView() {
   renderBoxPanels();
   renderBoxTransfersHistory();
+  renderClosures();
   fillBoxTypeFilterOptions();
 
   const pendingGroups = getPendingPayablesByBox();

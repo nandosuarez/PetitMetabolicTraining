@@ -1324,6 +1324,12 @@
               >
                 Movimientos
               </button>
+              <button class="client-menu-button" type="button" data-box-panel="cierres">
+                Cierre diario
+              </button>
+              <button class="client-menu-button admin-only is-hidden" type="button" data-box-panel="anulaciones">
+                Anulaciones
+              </button>
             </div>
           </section>
 
@@ -1445,6 +1451,34 @@
             </section>
           </div>
 
+          <div id="box-panel-cierres" class="box-panel is-hidden">
+            <section class="panel">
+              <h3>Cierre diario por caja</h3>
+              <p>El saldo esperado incluye todos los movimientos registrados hasta el conteo.
+                Solo el administrador puede aprobar una diferencia. Si cambia el saldo, se requiere un nuevo conteo.</p>
+              <form id="closure-form" class="form-grid">
+                <label>Caja<select id="closure-box" required></select></label>
+                <label>Saldo contado (COP)<input id="closure-count" type="number" min="0" step="0.01" required /></label>
+                <div class="form-note span-2" id="closure-preview" aria-live="polite"></div>
+                <label class="span-2">Observaciones del conteo
+                  <textarea id="closure-notes" rows="2" maxlength="500"></textarea>
+                </label>
+                <div class="form-actions span-2">
+                  <button class="primary-button" type="submit">Enviar a revisión</button>
+                </div>
+              </form>
+              <p id="closure-feedback" role="status"></p>
+              <h3>Historial de cierres</h3>
+              <div id="closure-history" class="stack-list"></div>
+            </section>
+          </div>
+          <div id="box-panel-anulaciones" class="box-panel is-hidden">
+            <section class="panel">
+              <h3>Historial de anulaciones</h3>
+              <p>Estos registros se conservan para consulta y no afectan los saldos ni los informes.</p>
+              <div id="void-history" class="stack-list"></div>
+            </section>
+          </div>
           <div id="box-panel-movimientos" class="box-panel is-hidden">
             <section class="panel">
               <div class="panel-head">
