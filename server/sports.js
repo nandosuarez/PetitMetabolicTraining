@@ -120,9 +120,14 @@ async function publish(client, user, body) {
     for (const [i, item] of body.items.entries()) {
       const saved = await client.query(`
         insert into class_program_items (class_program_id, sort_order, exercise_id, prescription)
-        select $1, $2, id, $3 from programming_exercises where id = $4 and is_active`,
+        select $1, $2, id, $3 from programming_exercises where id = $4 and is_active
+        returning (select name from programming_exercises where id = $4) as name`,
         [programId, i + 1, field(item.prescription, 300), id(item.exerciseId)]);
       check(saved.rowCount, "Ejercicio no disponible.");
+      if (sport === "HYROX" && item.reference) {
+        check(require("../hyrox").referenceFor(saved.rows[0].name)?.key === item.reference,
+          "La prueba de referencia no corresponde al ejercicio.");
+      }
     }
   }
   await client.query(`

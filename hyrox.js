@@ -48,6 +48,17 @@ const hyrox = (() => {
   function target(test, value, percent) {
     return test.divisor ? pace(test, value, percent) : Number((Number(value) * percent / 100).toFixed(2)) + " " + test.unit;
   }
-  return { tests, seconds, clock, pace, validate, target };
+  function referenceFor(name) {
+    const key = String(name || "").split("/")[0].trim().toLowerCase();
+    const references = {
+      run: "run", running: "run", carrera: "run", correr: "run",
+      row: "row", rowerg: "row", rowing: "row", "remo ergómetro": "row",
+      skierg: "ski", "ski erg": "ski", bikeerg: "bike", "bike erg": "bike",
+      "back squat": "squat", "sentadilla trasera": "squat", "strict press": "press",
+      "press estricto": "press", deadlift: "deadlift", "peso muerto convencional": "deadlift",
+    };
+    return tests.find(t => t.key === references[key]);
+  }
+  return { tests, seconds, clock, pace, validate, target, referenceFor };
 })();
 if (typeof module !== "undefined") module.exports = hyrox;

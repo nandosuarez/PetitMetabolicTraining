@@ -24,6 +24,19 @@
 .sports label { display: grid; gap: 6px; font-size: .94rem; }
 .sports .fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,180px),1fr)); gap: 12px; }
 .sports .exercise { background: #f4f6f1; padding: 16px; border-radius: 14px; border-left: 4px solid var(--accent); }
+.sports #session-setup, .sports #exercises, .sports #new-class { display: grid; gap: 12px; }
+.sports #new-class > button { justify-self: start; }
+.sports .session-exercise {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto;
+  gap: 12px;
+  align-items: end;
+}
+.sports .session-exercise label { min-width: 0; }
+.sports .session-exercise select, .sports .session-exercise input { min-width: 0; }
+.sports .session-exercise .reference { grid-column: 1 / -1; }
+.sports .reference input[type=number] { max-width: 160px; }
+.sports .session-exercise button { padding: 10px 15px; align-self: end; }
 .sports h3 { margin: 0; font: 700 1.15rem var(--font-display); }
 .sports p { margin: 7px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .sports .previous { color: #3a6000; font-size: .9rem; }
@@ -38,6 +51,8 @@
 .sports .actions { margin-top: 6px; }
 .sports [hidden] { display: none; }
 @media (max-width: 540px) {
+  .sports .session-exercise { grid-template-columns: minmax(0, 1fr); }
+  .sports .session-exercise button { justify-self: start; }
   .sports header { gap: 10px; }
   .sports header img { width: 74px; }
   .sports header button { padding: 8px; font-size: .85rem; }
