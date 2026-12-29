@@ -42,6 +42,18 @@ async function test(client) {
   await classify(client, people.get("52"), "Fútbol", 2);
   const athlete = await account("atleta", "athlete-a", 1);
   const second = await account("atleta", "athlete-b", 2);
+  const schema = require("node:fs").readFileSync(require.resolve("../schema.sql"), "utf8");
+  const start = schema.indexOf("alter table app_users");
+  const end = schema.indexOf("create table if not exists app_sessions", start);
+  assert.ok(start >= 0 && end > start);
+  const roles = async () => (await client.query("select username, role from app_users order by username")).rows;
+  const before = await roles();
+  for (let run = 0; run < 2; run++) {
+    await client.query(schema.slice(start, end));
+    await client.query(migration);
+    assert.deepEqual(await roles(), before);
+  }
+  console.log("Reinicialización: perfiles de administrador, atleta y entrenador conservados.");
   const valid = async (active) => {
     assert.equal(active, true);
     return [{ IdAtleta: 51, FechaVencimiento: "2099-12-31" }];

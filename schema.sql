@@ -149,7 +149,7 @@ create table if not exists app_users (
   id bigserial primary key,
   username text not null unique,
   full_name text not null default '',
-  role text not null default 'administrador' check (role in ('administrador', 'asistente_operativo', 'contador', 'atleta', 'entrenador')),
+  role text not null check (role in ('administrador', 'asistente_operativo', 'contador', 'atleta', 'entrenador')),
   password_hash text not null,
   password_salt text not null,
   password_iterations integer not null,
@@ -236,7 +236,7 @@ create index if not exists promotion_registrations_client_idx
   on promotion_registrations (client_id, created_at desc);
 
 alter table app_users
-  add column if not exists role text not null default 'administrador';
+  add column if not exists role text;
 
 alter table app_users
   add column if not exists must_change_password boolean not null default false;
@@ -244,25 +244,13 @@ alter table app_users
 alter table app_users
   add column if not exists password_changed_at timestamptz;
 
-update app_users
-set role = 'administrador'
-where role is null or role not in ('administrador', 'asistente_operativo', 'contador');
-
+-- Never grant privileges to existing users during a deploy.
 alter table app_users
-  drop constraint if exists app_users_role_check;
-
-do $$
-begin
-  if not exists (
-    select 1
-    from pg_constraint
-    where conname = 'app_users_role_check'
-  ) then
-    alter table app_users
-      add constraint app_users_role_check
-      check (role in ('administrador', 'asistente_operativo', 'contador', 'atleta', 'entrenador'));
-  end if;
-end $$;
+  alter column role drop default,
+  alter column role set not null,
+  drop constraint if exists app_users_role_check,
+  add constraint app_users_role_check
+    check (role in ('administrador', 'asistente_operativo', 'contador', 'atleta', 'entrenador'));
 
 create table if not exists app_sessions (
   id bigserial primary key,
