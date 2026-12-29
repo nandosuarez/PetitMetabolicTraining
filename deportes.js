@@ -9,6 +9,13 @@ const labels = { draft: "Por registrar", submitted: "En revisión", returned: "P
 let data;
 let tab = "pending";
 let busy = false;
+const personal = new URLSearchParams(location.search).get("personal") === "1";
+const personalLink = el("personal-link");
+if (personal) {
+  personalLink.href = location.pathname;
+  personalLink.textContent = "Volver a mi equipo";
+  personalLink.hidden = false;
+}
 
 function message(text, error = false) {
   el("message").textContent = text;
@@ -16,6 +23,7 @@ function message(text, error = false) {
 }
 
 async function request(path, method = "GET", body) {
+  if (personal && path.startsWith("sports/")) path += "?personal=1";
   const res = await fetch("/api/" + path, {
     method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), cache: "no-store",
   });
@@ -105,6 +113,18 @@ function management() {
         <div class="actions"><button class="primary-button">Crear cuenta</button></div>
       </form>
     </details>
+    <details><summary>Vincular entrenador como atleta</summary>
+      <p>Selecciona la cuenta del entrenador y su propia ficha de WodBuster. Se añadirá a su grupo sin crear otra cuenta.</p>
+      <form id="coach-athlete"><div class="fields">
+        <label>Entrenador<select name="coachId" required>
+          ${choices(data.coaches.filter(c => !data.athletes.some(a => String(a.userId) === String(c.id))), "Selecciona")}
+        </select></label>
+        <label>Ficha personal<select name="athleteId" required>
+          ${choices(data.athletes.filter(a => a.externalId && a.classification !== "Normal" && !a.userId)
+            .map(a => ({ ...a, name: a.name + " · " + a.classification })), "Selecciona")}
+        </select></label>
+      </div><div class="actions"><button class="primary-button">Vincular y agregar al grupo</button></div></form>
+    </details>
     <details><summary>Configurar grupos</summary>
       <p>Asigna cada atleta a su entrenador una sola vez. La disciplina viene de su ficha.</p>
       <form id="roster"><div class="fields">${coach}
@@ -144,6 +164,9 @@ function management() {
       account.fullName.required = !athlete;
     };
     account.onsubmit = (event) => submit(event, "sports/accounts", "POST", Object.fromEntries(new FormData(account)), "Cuenta creada.");
+    const link = el("coach-athlete");
+    link.onsubmit = (event) => submit(event, "sports/coach-athlete", "POST",
+      Object.fromEntries(new FormData(link)), "Entrenador vinculado a su ficha y agregado a su grupo.");
     el("roster").onsubmit = (event) => {
       const body = Object.fromEntries(new FormData(el("roster")));
       body.sport = data.athletes.find(a => String(a.id) === body.athleteId)?.classification;
@@ -168,7 +191,8 @@ function management() {
     el("session-setup").hidden = !group;
     el("group-info").innerHTML = group ? `<h3>¿Quiénes entrenan?</h3><div id="athletes" class="roster">${group.members.map(a => {
       const ready = a.sport !== "HYROX" || data.assessments?.some(g => String(g.athleteId) === String(a.id) && g.history.length);
-      return `<label class="check"><input type="checkbox" name="athleteIds" value="${a.id}" ${ready ? "" : "disabled"}>${safe(a.name)}${ready ? "" : " · Evaluación pendiente"}</label>`;
+      const self = a.isSelf ? (admin ? " · Entrenador" : " · Yo") : "";
+      return `<label class="check"><input type="checkbox" name="athleteIds" value="${a.id}" ${ready ? "" : "disabled"}>${safe(a.name)}${self}${ready ? "" : " · Evaluación pendiente"}</label>`;
     }).join("")}</div>` : groups.size ? "Elige el grupo para ver sus atletas." :
       admin ? "Agrega atletas en Configurar grupos para programar una sesión." : "El administrador aún no te ha asignado atletas.";
     for (const row of el("exercises").children) row.querySelector("select").onchange();
@@ -392,6 +416,7 @@ async function load() {
   el("name").textContent = data.user.fullName || data.user.username;
   el("profile").textContent = data.user.roleLabel;
   el("admin-link").hidden = data.user.role !== "administrador";
+  personalLink.hidden = !data.canSwitch;
   el("title").textContent = data.user.role === "atleta" ? "Mis entrenamientos" : "Sesiones del equipo";
   if (data.user.role !== "atleta") management();
   renderAssessments();

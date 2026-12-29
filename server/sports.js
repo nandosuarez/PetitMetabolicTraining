@@ -69,12 +69,26 @@ async function createAccount(client, body) {
   return { id: user.id };
 }
 
+async function linkCoachAthlete(client, body) {
+  const coachId = id(body.coachId);
+  const { rows: [athlete] } = await client.query(`
+    update athletes a set user_id = u.id, updated_at = now()
+    from app_users u
+    where u.id = $1 and u.is_active and u.role = 'entrenador'
+      and a.id = $2 and a.is_active and a.user_id is null and a.wodbuster_id is not null
+      and a.classification in ('HYROX','Fútbol')
+      and not exists (select 1 from athletes where user_id = u.id)
+    returning a.id, a.classification`, [coachId, id(body.athleteId)]);
+  check(athlete, "Revisa que el entrenador y la ficha estén activos y sin otro vínculo.", 409);
+  await assignRoster(client, { coachId, athleteId: athlete.id, sport: athlete.classification });
+}
+
 async function assignRoster(client, body) {
   const args = [id(body.coachId), id(body.athleteId), discipline(body.sport)];
   const result = await client.query(`
     insert into sport_roster (coach_id, athlete_id, sport)
     select u.id, a.id, $3 from app_users u cross join athletes a
-    join app_users au on au.id = a.user_id and au.role = 'atleta' and au.is_active
+    join app_users au on au.id = a.user_id and au.role in ('atleta','entrenador') and au.is_active
     where u.id = $1 and u.role = 'entrenador' and u.is_active and a.id = $2 and a.is_active
       and a.classification = $3 and a.wodbuster_id is not null
     on conflict do nothing returning athlete_id`, args);
@@ -89,7 +103,7 @@ async function publish(client, user, body) {
   check(athletes.length, "Selecciona al menos un atleta.");
   const roster = await client.query(`
     select a.id from sport_roster r join athletes a on a.id = r.athlete_id and a.is_active
-    join app_users au on au.id = a.user_id and au.is_active and au.role = 'atleta'
+    join app_users au on au.id = a.user_id and au.is_active and au.role in ('atleta','entrenador')
     join app_users cu on cu.id = r.coach_id and cu.is_active and cu.role = 'entrenador'
     where r.coach_id = $1 and r.sport = $2 and a.classification = $2 and a.id = any($3::bigint[])`, [coach, sport, athletes]);
   check(roster.rowCount === athletes.length, "Solo puedes asignar atletas de tu grupo y disciplina.", 403);
@@ -255,7 +269,19 @@ async function classify(client, person, classification, existingId) {
     row = result.rows[0];
   }
   await client.query("delete from sport_roster where athlete_id = $1 and sport <> $2", [row.id, classification]);
+  await client.query(`
+    insert into sport_roster (coach_id, athlete_id, sport)
+    select u.id, a.id, a.classification from athletes a
+    join app_users u on u.id = a.user_id and u.role = 'entrenador' and u.is_active
+    where a.id = $1 and a.is_active and a.classification in ('HYROX','Fútbol')
+    on conflict do nothing`, [row.id]);
   return row;
+}
+
+function sportsView(user, personal) {
+  return personal && user.role === "entrenador"
+    ? { ...user, role: "atleta", roleLabel: "Atleta", isCoach: true }
+    : user;
 }
 
 function sportsRouter() {
@@ -263,6 +289,10 @@ function sportsRouter() {
   const route = (roles, handler) => async (req, res, next) => {
     try {
       check(roles.includes(req.authUser?.role), "Sin acceso a esta operación.", 403);
+      if (req.query.personal === "1") {
+        req.authUser = sportsView(req.authUser, true);
+        check(roles.includes(req.authUser.role), "Sin acceso a esta operación.", 403);
+      }
       res.set("Cache-Control", "no-store");
       if (req.authUser.role === "atleta") await requireMembership({ query }, req.authUser);
       res.json(await handler(req) || { ok: true });
@@ -272,14 +302,16 @@ function sportsRouter() {
   const staff = [...admin, "entrenador"];
   router.get("/dashboard", route([...staff, "atleta"], async ({ authUser: user }) => {
     const data = { user, sessions: await readSessions({ query }, user), assessments: await readAssessments({ query }, user) };
-    if (user.role === "atleta") return data;
+    if (user.role === "atleta") return { ...data, canSwitch: user.isCoach === true };
     const isAdmin = user.role === "administrador";
     data.roster = (await query(`
-      select r.sport, r.coach_id as "coachId", a.id, a.full_name as name, u.full_name as coach
+      select r.sport, r.coach_id as "coachId", a.id, a.full_name as name, u.full_name as coach,
+        a.user_id = r.coach_id as "isSelf"
       from sport_roster r join athletes a on a.id = r.athlete_id and a.is_active
       join app_users u on u.id = r.coach_id and u.is_active
       join app_users au on au.id = a.user_id and au.is_active
       where a.classification = r.sport and ($1 or r.coach_id = $2) order by a.full_name`, [isAdmin, user.id])).rows;
+    data.canSwitch = !isAdmin && data.roster.some(a => a.isSelf);
     data.methods = (await query("select id, name from programming_methods where is_active order by sort_order, name")).rows;
     data.exercises = (await query("select id, name from programming_exercises where is_active order by name")).rows;
     if (isAdmin) {
@@ -304,6 +336,7 @@ function sportsRouter() {
     return transaction((client) => classify(client, person, body.classification, body.existingId));
   }));
   router.post("/accounts", route(admin, ({ body }) => transaction((client) => createAccount(client, body))));
+  router.post("/coach-athlete", route(admin, ({ body }) => transaction((client) => linkCoachAthlete(client, body))));
   router.post("/roster", route(admin, ({ body }) => transaction((client) => assignRoster(client, body))));
   router.post("/sessions", route(staff, ({ body, authUser }) => transaction((client) => publish(client, authUser, body))));
   router.put("/assessments/:id", route([...staff, "atleta"], ({ body, authUser, params }) =>
@@ -313,4 +346,4 @@ function sportsRouter() {
   return router;
 }
 
-module.exports = { sportsRouter, sportsOnly, readSessions, saveSession, publish, assignRoster, createAccount, classify };
+module.exports = { sportsRouter, sportsOnly, sportsView, readSessions, saveSession, publish, assignRoster, createAccount, classify, linkCoachAthlete };
