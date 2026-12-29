@@ -69,6 +69,21 @@ async function createAccount(client, body) {
   return { id: user.id };
 }
 
+async function restoreAthlete(client, admin, userId) {
+  const target = id(userId);
+  check(admin.role === "administrador" && id(admin.id) !== target, "No puedes cambiar tu propio perfil.", 403);
+  const result = await client.query(`
+    update app_users u set role = 'atleta', updated_at = now()
+    where u.id = $1 and u.role = 'administrador' and not u.is_active
+      and exists (select 1 from athletes a where a.user_id = u.id and a.is_active
+        and a.wodbuster_id is not null and a.classification in ('HYROX','Fútbol'))
+      and not exists (select 1 from sport_roster where coach_id = u.id)
+      and not exists (select 1 from class_programs where coach_id = u.id)
+    returning u.id`, [target]);
+  check(result.rowCount, "Solo puedes recuperar una cuenta inactiva vinculada a un atleta sin funciones de entrenador.", 409);
+  await client.query("delete from app_sessions where user_id = $1", [target]);
+}
+
 async function linkCoachAthlete(client, body) {
   const coachId = id(body.coachId);
   const { rows: [athlete] } = await client.query(`
@@ -316,6 +331,14 @@ function sportsRouter() {
     data.exercises = (await query("select id, name from programming_exercises where is_active order by name")).rows;
     if (isAdmin) {
       data.coaches = (await query("select id, full_name as name from app_users where role = 'entrenador' and is_active order by full_name")).rows;
+      data.sportAdmins = (await query(`
+        select u.id, u.username, u.is_active as "isActive", a.full_name as name, a.classification,
+          (exists (select 1 from sport_roster where coach_id = u.id)
+            or exists (select 1 from class_programs where coach_id = u.id)) as "hasCoachWork"
+        from app_users u join athletes a on a.user_id = u.id
+        where u.role = 'administrador' and a.is_active and a.wodbuster_id is not null
+          and a.classification in ('HYROX','Fútbol')
+        order by u.username`)).rows;
       data.athletes = (await query(`select id, full_name as name, user_id as "userId", wodbuster_id as "externalId",
         classification from athletes where is_active order by full_name`)).rows;
       data.classes = (await query(`
@@ -336,6 +359,8 @@ function sportsRouter() {
     return transaction((client) => classify(client, person, body.classification, body.existingId));
   }));
   router.post("/accounts", route(admin, ({ body }) => transaction((client) => createAccount(client, body))));
+  router.post("/accounts/:id/restore-athlete", route(admin, ({ authUser, params }) =>
+    transaction((client) => restoreAthlete(client, authUser, params.id))));
   router.post("/coach-athlete", route(admin, ({ body }) => transaction((client) => linkCoachAthlete(client, body))));
   router.post("/roster", route(admin, ({ body }) => transaction((client) => assignRoster(client, body))));
   router.post("/sessions", route(staff, ({ body, authUser }) => transaction((client) => publish(client, authUser, body))));
@@ -346,4 +371,4 @@ function sportsRouter() {
   return router;
 }
 
-module.exports = { sportsRouter, sportsOnly, sportsView, readSessions, saveSession, publish, assignRoster, createAccount, classify, linkCoachAthlete };
+module.exports = { sportsRouter, sportsOnly, sportsView, readSessions, saveSession, publish, assignRoster, createAccount, classify, linkCoachAthlete, restoreAthlete };

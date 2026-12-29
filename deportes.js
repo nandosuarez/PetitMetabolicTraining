@@ -111,6 +111,14 @@ function management() {
         <div class="actions"><button class="primary-button">Guardar clasificación</button></div>
       </form>
     </details>
+    ${data.sportAdmins?.length ? `<details open><summary>Recuperar perfil de atleta</summary>
+      <p>Estas cuentas figuran como administradores y tienen ficha deportiva. Comprueba el usuario e inactívalo en Usuarios antes de corregir el perfil.</p>
+      ${data.sportAdmins.map(u => `<div class="actions">
+        <strong>${safe(u.username)} · ${safe(u.name)} · ${safe(u.classification)}</strong>
+        ${u.hasCoachWork ? "Revisar: tiene asignaciones de entrenador." : u.isActive ? "Inactivar primero en Usuarios." :
+          `<button type="button" class="primary-button" data-restore="${safe(u.id)}">Restaurar como atleta</button>`}
+      </div>`).join("")}
+    </details>` : ""}
     <details><summary>Crear acceso deportivo</summary>
       <p>Primero clasifica a la persona de WodBuster como HYROX o fútbol. El usuario cambiará su contraseña al entrar.</p>
       <form id="account" autocomplete="off">
@@ -168,6 +176,14 @@ function management() {
     </details>`;
   if (admin) {
     setupDirectory();
+    for (const button of el("management").querySelectorAll("[data-restore]")) {
+      button.onclick = event => {
+        const user = data.sportAdmins.find(u => String(u.id) === button.dataset.restore);
+        if (confirm("¿Devolver a " + user.username + " el perfil de atleta? La cuenta seguirá inactiva hasta que la actives en Usuarios.")) {
+          submit(event, "sports/accounts/" + user.id + "/restore-athlete", "POST", {}, "Perfil de atleta restaurado. Activa la cuenta en Usuarios.");
+        }
+      };
+    }
     const account = el("account");
     account.role.onchange = () => {
       const athlete = account.role.value === "atleta";
