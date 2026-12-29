@@ -42,16 +42,28 @@ const sports = '<option>HYROX</option><option>Fútbol</option>';
 function setupDirectory() {
   const form = el("classification");
   const select = form.elements.namedItem("externalId");
+  const search = el("wb-search");
   const status = el("wb-status");
   let people = [];
+  const normalize = value => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+  search.oninput = () => {
+    const term = normalize(search.value);
+    const matches = people.filter(p => [p.name, p.username, p.id].some(value => value && normalize(value).includes(term)));
+    select.innerHTML = choices(matches.map(p => ({
+      ...p, name: [p.name, p.username].filter(Boolean).join(" · ") || "Sin nombre"
+    })), matches.length ? "Selecciona una persona" : "Sin coincidencias");
+    if (matches.length === 1) select.value = matches[0].id;
+    select.onchange();
+    if (!select.value) status.textContent = matches.length + " de " + people.length + " personas en WodBuster.";
+  };
   el("wb-load").onclick = async () => {
     status.textContent = "Consultando WodBuster...";
     form.hidden = true;
     try {
       people = await request("sports/wodbuster");
       people.sort((a, b) => a.name.localeCompare(b.name, "es"));
-      select.innerHTML = choices(people, "Selecciona una persona");
-      status.textContent = people.length + " personas en WodBuster.";
+      search.value = "";
+      search.oninput();
       form.hidden = !people.length;
     } catch (err) { status.textContent = err.message; }
   };
@@ -88,6 +100,7 @@ function management() {
       </div>
       <p id="wb-status" role="status"></p>
       <form id="classification" hidden>
+        <label>Buscar en WodBuster<input type="search" id="wb-search" placeholder="Nombre, usuario o ID" autocomplete="off"></label>
         <div class="fields">
           <label>Persona en WodBuster<select name="externalId" required></select></label>
           <label>Clasificación<select name="classification"><option value="Normal">Usuario normal</option>${sports}</select></label>

@@ -25,7 +25,9 @@ async function directory(onlyActive, fetchRows = fetchWodBusterAthletes) {
     if (map.has(id)) fail("WodBuster devolvió identificadores repetidos. No se puede verificar el acceso.");
     const name = String(value(row, ["nombrecompleto", "fullname"]) ||
       [value(row, ["nombre", "name"]), value(row, ["apellidos", "apellido", "lastname"])].filter(Boolean).join(" ")).trim();
-    map.set(id, { id, name });
+    const alias = value(row, ["nombreusuario", "nombredeusuario", "username", "usuario", "alias", "nick", "nickname", "apodo"]);
+    const username = typeof alias === "string" ? alias.trim() : "";
+    map.set(id, { id, name, ...(username && username !== name ? { username } : {}) });
   }
   return map;
 }

@@ -56,6 +56,12 @@ async function test(client) {
   await requireMembership(client, second, list);
   assert.deepEqual((await directoryWithStatus(list)).map(p => p.status),
     ["Activo en WodBuster", "Activo en WodBuster", "Inactivo en WodBuster"]);
+  const [withUsername] = await directoryWithStatus(async () => [
+    { IdAtleta: 54, Nombre: "Víctor", Apellido: "Ejemplo", Usuario: "victor-prueba" }
+  ]);
+  assert.equal(withUsername.username, "victor-prueba");
+  assert.equal(withUsername.name, "Víctor Ejemplo");
+  assert.equal(withUsername.id, "54");
   await assert.rejects(requireMembership(client, athlete, async () => [{ Nombre: "Sin ID" }]), { status: 503 });
   await assert.rejects(requireMembership(client, athlete, async () => {
     throw Object.assign(new Error("No se pudo verificar"), { status: 503 });
