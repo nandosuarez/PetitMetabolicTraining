@@ -604,7 +604,34 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+async function fetchWodBusterAthletes(onlyActive, fetcher = fetch) {
+  const config = readWodBusterConfig();
+  const endpoint = new URL("/api/box/Atletas", config.baseUrl);
+  try {
+    const response = await fetcher(endpoint, {
+      method: "POST",
+      redirect: "error",
+      headers: {
+        Accept: "application/json",
+        Authorization: "Basic " + Buffer.from(config.username + ":" + config.password).toString("base64"),
+        "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+      },
+      body: new URLSearchParams({ SoloActivos: String(onlyActive) }),
+      signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+    });
+    if (!response.ok) throw new Error();
+    const payload = await response.json();
+    const rows = Array.isArray(payload) ? payload : Object.entries(payload || {})
+      .find(([key, value]) => /^(atletas|athletes|data|result|results|items|d)$/i.test(key) && Array.isArray(value))?.[1];
+    if (!rows || !rows.every(isPlainObject)) throw new Error();
+    return rows;
+  } catch {
+    throw Object.assign(new Error("No se pudo verificar el listado de atletas de WodBuster. Intenta de nuevo."), { status: 503 });
+  }
+}
+
 module.exports = {
+  fetchWodBusterAthletes,
   fetchWodBusterPayments,
   getWodBusterConfigStatus,
   normalizeWodBusterPayment,

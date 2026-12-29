@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Entrenamientos | Petit Metabolic Training</title>
+    <link rel="stylesheet" href="./styles.css">
+    <link rel="stylesheet" href="./deportes.css">
+    <script src="./hyrox.js" defer></script>
+    <script src="./deportes.js" defer></script>
+  </head>
+  <body class="sports">
+    <header>
+      <img src="./assets/logo-bandera.jpeg" alt="Petit Metabolic Training">
+      <div><strong id="name"></strong><span id="profile"></span></div>
+      <a id="admin-link" href="./" hidden>Panel administrativo</a>
+      <button class="ghost-button" id="logout" type="button">Cerrar sesión</button>
+    </header>
+    <main>
+      <p class="section-kicker">HYROX · Fútbol</p>
+      <h1 id="title">Entrenamientos</h1>
+      <p id="message" role="status">Cargando sesiones...</p>
+      <div id="management" hidden></div>
+      <div id="assessments"></div>
+      <nav aria-label="Sesiones">
+        <button class="ghost-button" data-tab="pending" aria-pressed="true">Pendientes</button>
+        <button class="ghost-button" data-tab="history" aria-pressed="false">Historial</button>
+        <select id="discipline" aria-label="Filtrar deporte">
+          <option value="">Todos los deportes</option><option>HYROX</option><option>Fútbol</option>
+        </select>
+        <input id="search" type="search" placeholder="Buscar sesión o ejercicio" aria-label="Buscar">
+      </nav>
+      <div id="sessions"></div>
+    </main>
+  </body>
+</html>

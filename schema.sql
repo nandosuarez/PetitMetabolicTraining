@@ -149,7 +149,7 @@ create table if not exists app_users (
   id bigserial primary key,
   username text not null unique,
   full_name text not null default '',
-  role text not null default 'administrador' check (role in ('administrador', 'asistente_operativo', 'contador')),
+  role text not null default 'administrador' check (role in ('administrador', 'asistente_operativo', 'contador', 'atleta', 'entrenador')),
   password_hash text not null,
   password_salt text not null,
   password_iterations integer not null,
@@ -260,7 +260,7 @@ begin
   ) then
     alter table app_users
       add constraint app_users_role_check
-      check (role in ('administrador', 'asistente_operativo', 'contador'));
+      check (role in ('administrador', 'asistente_operativo', 'contador', 'atleta', 'entrenador'));
   end if;
 end $$;
 

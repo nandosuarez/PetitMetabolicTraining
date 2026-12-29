@@ -7,7 +7,7 @@ const SESSION_TTL_DAYS = 10;
 const PASSWORD_ITERATIONS = 210000;
 const PASSWORD_KEY_LENGTH = 32;
 const PASSWORD_DIGEST = "sha256";
-const USER_ROLES = ["administrador", "asistente_operativo", "contador"];
+const USER_ROLES = ["administrador", "asistente_operativo", "contador", "atleta", "entrenador"];
 
 function normalizeUsername(username) {
   return String(username || "").trim().toLowerCase();
@@ -50,14 +50,14 @@ function verifyPassword(password, userRow) {
   return safeEqualHex(derivedHash, expectedHash);
 }
 
-async function findUserByUsername(username) {
+async function findUserByUsername(username, client) {
   const normalizedUsername = normalizeUsername(username);
 
   if (!normalizedUsername) {
     return null;
   }
 
-  const result = await query(
+  const result = await (client ? client.query.bind(client) : query)(
     `
       select
         id,
@@ -125,6 +125,7 @@ async function getUserAuthById(userId) {
 }
 
 async function createAppUser({
+  client,
   username,
   password,
   fullName = "",
@@ -141,13 +142,13 @@ async function createAppUser({
     role: normalizedRole,
   });
 
-  const existingUser = await findUserByUsername(normalizedUsername);
+  const existingUser = await findUserByUsername(normalizedUsername, client);
   if (existingUser) {
     throw createDomainError(409, "Ya existe un usuario con ese nombre.");
   }
 
   const passwordRecord = createPasswordRecord(password);
-  const result = await query(
+  const result = await (client ? client.query.bind(client) : query)(
     `
       insert into app_users (
         username,
@@ -450,7 +451,7 @@ function mapUserRow(row) {
     id: Number(row.user_id || row.id),
     username: row.username,
     fullName: row.full_name || "",
-    role: normalizeRole(row.role) || "asistente_operativo",
+    role: normalizeRole(row.role),
     mustChangePassword: Boolean(row.must_change_password),
     isActive:
       row.is_active === undefined ? true : Boolean(row.is_active),
@@ -464,6 +465,8 @@ function roleLabel(role) {
     administrador: "Administrador",
     asistente_operativo: "Asistente operativo",
     contador: "Contador",
+    atleta: "Atleta",
+    entrenador: "Entrenador",
   }[normalizeRole(role)] || "Sin perfil";
 }
 

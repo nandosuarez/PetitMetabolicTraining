@@ -1,0 +1,392 @@
+"use strict";
+
+const el = (id) => document.getElementById(id);
+const safe = (value) => String(value ?? "").replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Bogota" }).format(new Date());
+const day = (date) => date.split("-").reverse().join("/");
+const labels = { draft: "Por registrar", submitted: "En revisión", returned: "Por corregir", approved: "Aprobada" };
+let data;
+let tab = "pending";
+let busy = false;
+
+function message(text, error = false) {
+  el("message").textContent = text;
+  el("message").classList.toggle("error", error);
+}
+
+async function request(path, method = "GET", body) {
+  const res = await fetch("/api/" + path, {
+    method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), cache: "no-store",
+  });
+  if (res.status === 401) location.replace("./");
+  const result = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(result.error || "No fue posible completar la solicitud."), { status: res.status });
+  return result;
+}
+
+function choices(list, prompt) {
+  return `<option value="">${prompt}</option>` + list.map((item) =>
+    `<option value="${safe(item.id)}">${safe(item.name)} · #${safe(item.id)}</option>`).join("");
+}
+
+const sports = '<option>HYROX</option><option>Fútbol</option>';
+function setupDirectory() {
+  const form = el("classification");
+  const select = form.elements.namedItem("externalId");
+  const status = el("wb-status");
+  let people = [];
+  el("wb-load").onclick = async () => {
+    status.textContent = "Consultando WodBuster...";
+    form.hidden = true;
+    try {
+      people = await request("sports/wodbuster");
+      people.sort((a, b) => a.name.localeCompare(b.name, "es"));
+      select.innerHTML = choices(people, "Selecciona una persona");
+      status.textContent = people.length + " personas en WodBuster.";
+      form.hidden = !people.length;
+    } catch (err) { status.textContent = err.message; }
+  };
+  el("wb-fields").onclick = async () => {
+    try {
+      const result = await request("sports/wodbuster/fields");
+      status.textContent = "Campos de WodBuster: " + (result.fields.join(", ") || "Sin registros");
+    } catch (err) { status.textContent = err.message; }
+  };
+  select.onchange = () => {
+    const person = people.find((p) => p.id === select.value);
+    const linked = data.athletes.find((a) => a.externalId === select.value);
+    form.elements.namedItem("classification").value = linked?.classification || "Normal";
+    form.elements.namedItem("existingId").value = "";
+    el("wb-existing").hidden = !!linked;
+    el("wb-existing").querySelector("select").disabled = !!linked;
+    status.textContent = person ? person.status + " · " +
+      (linked ? "Ficha Petit #" + linked.id : "Sin vincular") : "Selecciona una persona.";
+  };
+  form.onsubmit = (event) => submit(event, "sports/classify", "POST",
+    Object.fromEntries(new FormData(form)), "Clasificación guardada.");
+}
+
+function management() {
+  const admin = data.user.role === "administrador";
+  const coach = admin ? `<label>Entrenador<select name="coachId" required>${choices(data.coaches, "Selecciona")}</select></label>` : "";
+  el("management").hidden = false;
+  el("management").innerHTML = (admin ? `
+    <details><summary>Personas de WodBuster</summary>
+      <p>Consulta la vigencia y clasifica en Petit. Usuario normal no tiene acceso a entrenamientos.</p>
+      <div class="actions">
+        <button type="button" class="primary-button" id="wb-load">Consultar WodBuster</button>
+        <button type="button" class="ghost-button" id="wb-fields">Verificar campos</button>
+      </div>
+      <p id="wb-status" role="status"></p>
+      <form id="classification" hidden>
+        <div class="fields">
+          <label>Persona en WodBuster<select name="externalId" required></select></label>
+          <label>Clasificación<select name="classification"><option value="Normal">Usuario normal</option>${sports}</select></label>
+          <label id="wb-existing">Ficha de Petit<select name="existingId">
+            ${choices(data.athletes.filter(a => !a.externalId), "Crear ficha nueva")}
+          </select></label>
+        </div>
+        <div class="actions"><button class="primary-button">Guardar clasificación</button></div>
+      </form>
+    </details>
+    <details><summary>Crear acceso deportivo</summary>
+      <p>Primero clasifica a la persona de WodBuster como HYROX o fútbol. El usuario cambiará su contraseña al entrar.</p>
+      <form id="account" autocomplete="off">
+        <div class="fields">
+          <label>Perfil<select name="role"><option value="atleta">Atleta</option><option value="entrenador">Entrenador</option></select></label>
+          <label id="athlete-field">Ficha de atleta<select name="athleteId" required>
+            ${choices(data.athletes.filter((a) => a.externalId && a.classification !== "Normal" && !a.userId), "Sin cuenta asignada")}
+          </select></label>
+          <label id="coach-field" hidden>Nombre completo<input name="fullName" maxlength="150"></label>
+          <label>Usuario<input required name="username" maxlength="80" autocomplete="off"></label>
+          <label>Contraseña temporal<input type="password" required minlength="10" name="password" autocomplete="new-password"></label>
+        </div>
+        <div class="actions"><button class="primary-button">Crear cuenta</button></div>
+      </form>
+    </details>
+    <details><summary>Asignar atleta a un entrenador</summary>
+      <form id="roster"><div class="fields">${coach}
+        <label>Disciplina<select name="sport">${sports}</select></label>
+        <label>Atleta con cuenta<select name="athleteId" required>${choices(data.athletes.filter((a) => a.userId && a.classification !== "Normal"), "Selecciona")}</select></label>
+      </div><div class="actions"><button class="primary-button">Asignar</button></div></form>
+    </details>` : "") + `
+    <details><summary>Programar y asignar sesión</summary>
+      <form id="publish">
+        <div class="fields">${coach}<label>Disciplina<select name="sport">${sports}</select></label>
+        ${admin ? `<label>Clase de Programación<select name="programId">${choices(data.classes.map((c) =>
+          ({ id: c.id, name: day(c.date) + " · " + c.title })), "Crear sesión nueva")}</select></label>` : ""}
+        </div>
+        <div id="new-class">
+          <div class="fields">
+            <label>Fecha<input type="date" name="date" value="${today()}" required></label>
+            <label>Sesión<input name="title" maxlength="160" required placeholder="Ej. Fuerza y resistencia"></label>
+            <label>Método<select name="methodId" required>${choices(data.methods, "Selecciona")}</select></label>
+          </div>
+          <div id="exercises"></div>
+          <button type="button" id="add" class="ghost-button">Agregar ejercicio</button>
+        </div>
+        <h3>Atletas del grupo</h3><div id="athletes" class="roster"></div>
+        <div class="actions"><button class="primary-button">Publicar sesión</button></div>
+      </form>
+    </details>`;
+  if (admin) {
+    setupDirectory();
+    const account = el("account");
+    account.role.onchange = () => {
+      const athlete = account.role.value === "atleta";
+      el("athlete-field").hidden = !athlete;
+      el("coach-field").hidden = athlete;
+      account.athleteId.required = athlete;
+      account.fullName.required = !athlete;
+    };
+    account.onsubmit = (event) => submit(event, "sports/accounts", "POST", Object.fromEntries(new FormData(account)), "Cuenta creada.");
+    el("roster").onsubmit = (event) => submit(event, "sports/roster", "POST", Object.fromEntries(new FormData(el("roster"))), "Atleta asignado.");
+  }
+  const form = el("publish");
+  function showAthletes() {
+    const coachId = admin ? form.coachId.value : data.user.id;
+    el("athletes").innerHTML = data.roster.filter((a) =>
+      String(a.coachId) === String(coachId) && a.sport === form.sport.value
+    ).map((a) => `<label class="check"><input type="checkbox" name="athleteIds" value="${a.id}">${safe(a.name)}</label>`).join("")
+      || "No hay atletas asignados a este grupo.";
+  }
+  form.sport.onchange = () => {
+    showAthletes();
+    for (const ref of form.querySelectorAll(".reference")) {
+      ref.hidden = form.sport.value !== "HYROX";
+      if (ref.hidden) ref.querySelectorAll("input,select").forEach(input => input.value = "");
+    }
+  };
+  if (admin) {
+    form.coachId.onchange = showAthletes;
+    form.programId.onchange = () => {
+      el("new-class").hidden = Boolean(form.programId.value);
+      el("new-class").querySelectorAll("input,select").forEach((input) => input.disabled = el("new-class").hidden);
+    };
+  }
+  showAthletes();
+  el("add").onclick = () => {
+    const row = document.createElement("div");
+    row.className = "fields exercise";
+    row.innerHTML = `<label>Ejercicio<select name="exerciseId" required>${choices(data.exercises, "Selecciona")}</select></label>
+      <label>Indicaciones<input name="prescription" placeholder="Ej. 3 × 10 · 15 kg" maxlength="300"></label>
+      <div class="reference" ${form.sport.value !== "HYROX" ? "hidden" : ""}>
+        <label>Referencia HYROX<select name="reference"><option value="">Sin porcentaje</option>
+          ${hyrox.tests.filter(t => t.divisor || t.unit === "kg" || t.unit === "W")
+            .map(t => `<option value="${t.key}">${t.title}</option>`).join("")}</select></label>
+        <label>% de velocidad, carga o potencia<input type="number" min="1" max="100" step="0.1" name="percent" placeholder="70"></label>
+      </div>
+      <button type="button" class="ghost-button">Quitar</button>`;
+    row.querySelector("button").onclick = () => row.remove();
+    el("exercises").append(row);
+  };
+  el("add").click();
+  form.onsubmit = (event) => {
+    const values = new FormData(form);
+    const body = Object.fromEntries(values);
+    body.athleteIds = values.getAll("athleteIds");
+    body.items = values.getAll("exerciseId").map((exerciseId, i) => ({
+      exerciseId, prescription: values.getAll("prescription")[i],
+      reference: values.getAll("reference")[i], percent: values.getAll("percent")[i],
+    }));
+    submit(event, "sports/sessions", "POST", body, "Sesión publicada.");
+  };
+}
+
+function mark(item) {
+  if (item.skipped) return "No realizado";
+  return [item.weight && item.weight + " kg", item.time, item.reps != null && item.reps + " rep."].filter(Boolean).join(" · ") || "Sin marca";
+}
+
+function exercise(item, editable) {
+  const previous = item.previous ? `<p class="previous">Última marca · ${day(item.previous.date)}: ${safe(mark(item.previous))}</p>` : "";
+  return `<section class="exercise" data-item="${item.id}">
+    <h3>${safe(item.name)}</h3>
+    ${item.target ? `<p class="feedback"><strong>Tu objetivo: ${safe(item.target.value)}</strong> · ${safe(item.target.percent)} % de ${safe(item.target.title)}</p>` : ""}
+    <p>${safe([item.plan, item.repsPlan, item.weightPlan, item.hint].filter(Boolean).join(" · "))}</p>
+    ${previous}
+    ${editable ? `<label class="check"><input type="checkbox" name="skipped" ${item.skipped ? "checked" : ""}>No realizado</label>
+      <div class="fields results">
+        <label>Peso (kg)<input name="weight" inputmode="decimal" maxlength="40" value="${safe(item.weight)}"></label>
+        <label>Tiempo<input name="time" maxlength="40" placeholder="mm:ss" value="${safe(item.time)}"></label>
+        <label>Repeticiones<input type="number" min="0" max="100000" step="1" name="reps" value="${safe(item.reps)}"></label>
+      </div>
+      <label>Notas<textarea name="notes" rows="2" maxlength="1000">${safe(item.notes)}</textarea></label>`
+      : `<p><strong>${safe(mark(item))}</strong> ${safe(item.notes)}</p>`}
+    </section>`;
+}
+
+function filterSessions() {
+  const filter = el("discipline").value;
+  const search = el("search").value.trim().toLowerCase();
+  let visible = 0;
+  data.sessions.forEach((s, i) => {
+    const history = !s.active || s.status === "approved" || (data.user.role === "atleta" && s.status === "submitted");
+    const match = (tab === "history") === history && (!filter || filter === s.sport)
+      && [s.title, s.athlete, ...s.items.map((i) => i.name)].join(" ").toLowerCase().includes(search);
+    el("sessions").children[i].hidden = !match;
+    if (match) visible++;
+  });
+  el("empty").hidden = visible > 0;
+}
+
+function renderSessions() {
+  const athlete = data.user.role === "atleta";
+  el("sessions").innerHTML = data.sessions.map((s) => {
+    const ready = s.active && s.date <= today();
+    const editable = athlete && ready && ["draft", "returned"].includes(s.status);
+    const review = !athlete && ready && s.status === "submitted";
+    return `<details><summary>${safe(s.title)}
+      <small>${day(s.date)} · ${safe(s.sport)} · ${safe(athlete ? s.coach : s.athlete)} · ${!s.active ? "Inactiva" : !ready ? "Programada" : labels[s.status]}</small>
+      </summary><form data-session="${s.id}">
+      ${s.instructions ? `<p>${safe(s.instructions)}</p>` : ""}
+      ${s.feedback ? `<p class="feedback">Entrenador: ${safe(s.feedback)}</p>` : ""}
+      ${s.items.map((i) => exercise(i, editable)).join("")}
+      ${editable ? `<label>Notas de la sesión<textarea name="general" maxlength="1000">${safe(s.notes)}</textarea></label>
+        <div class="actions"><button class="ghost-button" value="draft">Guardar borrador</button>
+        <button class="primary-button" value="submitted">Enviar al entrenador</button></div>` : `<p>${safe(s.notes)}</p>`}
+      ${review ? `<label>Comentario del entrenador<textarea name="feedback" maxlength="1000"></textarea></label>
+        <div class="actions"><button class="primary-button" value="approved">Aprobar</button>
+        <button class="ghost-button" value="returned">Pedir corrección</button></div>` : ""}
+      </form></details>`;
+  }).join("") + '<p id="empty" class="empty-state">No hay sesiones para esta selección.</p>';
+  filterSessions();
+  for (const form of el("sessions").querySelectorAll("form")) {
+    const row = data.sessions.find((s) => String(s.id) === form.dataset.session);
+    for (const checkbox of form.querySelectorAll('[name="skipped"]')) {
+      const toggle = () => checkbox.closest("section").querySelectorAll(".results input").forEach((input) => input.disabled = checkbox.checked);
+      checkbox.onchange = toggle;
+      toggle();
+    }
+    form.onsubmit = (event) => {
+      const status = event.submitter?.value;
+      const body = { revision: row.revision, status };
+      if (athlete) {
+        body.notes = form.general.value;
+        body.items = [...form.querySelectorAll("[data-item]")].map((item) => {
+          const value = (key) => item.querySelector(`[name="${key}"]`).value;
+          return { id: item.dataset.item, skipped: item.querySelector('[name="skipped"]').checked,
+            weight: value("weight"), time: value("time"), reps: value("reps"), notes: value("notes") };
+        });
+      } else body.feedback = form.feedback.value;
+      submit(event, "sports/sessions/" + row.id, "PUT", body, "Registro actualizado.");
+    };
+  }
+}
+
+function assessmentMark(test, entry) {
+  if (!entry?.value) return "Sin registrar";
+  const value = test.divisor ? entry.value + " · " + hyrox.pace(test, entry.value) : entry.value + " " + test.unit;
+  return safe(value + (entry.load ? " · " + entry.load + " kg" : ""));
+}
+
+function renderAssessments() {
+  const root = el("assessments");
+  const athlete = data.user.role === "atleta";
+  const groups = data.assessments || [];
+  const blocked = athlete && groups.some(g => !g.history.length);
+  el("sessions").hidden = blocked;
+  document.querySelector("nav").hidden = blocked;
+  root.innerHTML = groups.map(group => {
+    const { current, history } = group;
+    const editable = athlete && current?.status !== "submitted";
+    const review = !athlete && current?.status === "submitted";
+    const title = history.length ? "Evaluación HYROX" : "Evaluación inicial HYROX";
+    const marks = current?.marks || {};
+    const done = hyrox.tests.filter(t => marks[t.key]?.value && (!t.load || marks[t.key].load)).length;
+    const state = current ? labels[current.status] + " · " + done + "/11" : history.length ? "Aprobada" : "Pendiente";
+    const form = current || athlete ? `<form data-assessment="${group.athleteId}">
+      ${current?.feedback ? `<p class="feedback">Entrenador: ${safe(current.feedback)}</p>` : ""}
+      ${hyrox.tests.map((t,i) => `<section class="exercise" data-test="${t.key}">
+        <h3>${i + 1}. ${t.title}</h3>
+        ${editable ? `<div class="fields">
+          <label>${t.label}<input name="value" inputmode="${t.divisor ? "text" : "decimal"}" maxlength="12"
+            placeholder="${t.divisor ? "mm:ss o hh:mm:ss" : "0"}" value="${safe(marks[t.key]?.value)}"></label>
+          ${t.load ? `<label>${t.load}<input name="load" inputmode="decimal" maxlength="12" value="${safe(marks[t.key]?.load)}"></label>` : ""}
+        </div><p class="previous" aria-live="polite">${hyrox.pace(t, marks[t.key]?.value)}</p>` :
+          `<p>${assessmentMark(t, marks[t.key])}</p>`}
+      </section>`).join("")}
+      ${editable ? `<div class="actions"><button class="ghost-button" value="draft">Guardar borrador</button>
+        <button class="primary-button" value="submitted">Enviar evaluación</button></div>` : ""}
+      ${review ? `<label>Comentario<textarea name="feedback" maxlength="1000"></textarea></label>
+        <div class="actions"><button class="primary-button" value="approved">Aprobar evaluación</button>
+        <button class="ghost-button" value="returned">Pedir corrección</button></div>` : ""}
+    </form>` : "";
+    return `<details ${blocked || review ? "open" : ""}><summary>${title} · ${safe(group.athlete)}
+      <small>${state}</small></summary>
+      ${!history.length ? "<p>Completa las 11 pruebas y envíalas a revisión. La aprobación habilita tus entrenamientos HYROX.</p>" : ""}
+      ${history.map((record, i) => `<details><summary>${i === history.length - 1 ? "Marca inicial" : i === 0 ? "Última marca" : "Evaluación"}
+        · ${new Date(record.approvedAt).toLocaleDateString("es-CO", {timeZone:"America/Bogota"})}</summary>
+        ${hyrox.tests.map(t => `<p><strong>${t.title}:</strong> ${assessmentMark(t, record.marks[t.key])}
+          ${i === 0 && history.length > 1 ? " · Inicial: " + assessmentMark(t, history.at(-1).marks[t.key]) : ""}</p>`).join("")}
+        ${record.feedback ? `<p class="feedback">${safe(record.feedback)}</p>` : ""}
+      </details>`).join("")}
+      ${history.length && !current && athlete ? `<details><summary>Registrar nueva evaluación</summary>${form}</details>` : form}
+    </details>`;
+  }).join("");
+  for (const form of root.querySelectorAll("form")) {
+    const group = groups.find(g => String(g.athleteId) === form.dataset.assessment);
+    for (const section of form.querySelectorAll("[data-test]")) {
+      const test = hyrox.tests.find(t => t.key === section.dataset.test);
+      const input = section.querySelector("input[name=value]");
+      if (input && test.divisor) input.oninput = () => {
+        section.querySelector(".previous").textContent = hyrox.pace(test, input.value);
+      };
+    }
+    form.onsubmit = event => {
+      const body = { id: group.current?.id, revision: group.current?.revision || 0, status: event.submitter.value };
+      if (athlete) {
+        body.marks = Object.fromEntries([...form.querySelectorAll("[data-test]")].map(section => [
+          section.dataset.test, { value: section.querySelector("input[name=value]").value,
+            load: section.querySelector("input[name=load]")?.value },
+        ]));
+      } else body.feedback = form.elements.namedItem("feedback").value;
+      submit(event, "sports/assessments/" + group.athleteId, "PUT", body, "Evaluación guardada.");
+    };
+  }
+}
+
+async function load() {
+  data = await request("sports/dashboard");
+  el("name").textContent = data.user.fullName || data.user.username;
+  el("profile").textContent = data.user.roleLabel;
+  el("admin-link").hidden = data.user.role !== "administrador";
+  el("title").textContent = data.user.role === "atleta" ? "Mis entrenamientos" : "Sesiones del equipo";
+  if (data.user.role !== "atleta") management();
+  renderAssessments();
+  renderSessions();
+}
+
+async function submit(event, path, method, body, success) {
+  event.preventDefault();
+  if (busy) return;
+  busy = true;
+  try {
+    await request(path, method, body);
+    await load();
+    message(success);
+  } catch (err) {
+    if (data?.user.role === "atleta" && [403, 503].includes(err.status)) {
+      el("sessions").replaceChildren();
+      el("assessments").replaceChildren();
+      data = null;
+    }
+    message(err.message, true);
+  } finally { busy = false; }
+  el("message").scrollIntoView({ block: "nearest" });
+}
+document.querySelectorAll("[data-tab]").forEach((button) => {
+  button.onclick = () => {
+    if (!data) return;
+    tab = button.dataset.tab;
+    document.querySelectorAll("[data-tab]").forEach((item) => item.setAttribute("aria-pressed", item === button));
+    filterSessions();
+  };
+});
+el("search").oninput = el("discipline").onchange = () => { if (data) filterSessions(); };
+el("logout").onclick = async () => {
+  try { await request("auth/logout", "POST"); location.replace("./"); }
+  catch (err) { message(err.message, true); }
+};
+load().then(() => message("")).catch((err) => message(err.message, true));

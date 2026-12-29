@@ -120,7 +120,7 @@ const elements = {
   passwordChangeConfirm: document.getElementById("password-change-confirm"),
   passwordChangeFeedback: document.getElementById("password-change-feedback"),
   passwordChangeLogout: document.getElementById("password-change-logout"),
-  navLinks: [...document.querySelectorAll(".nav-link")],
+  navLinks: [...document.querySelectorAll(".nav-link[data-view]")],
   views: {
     dashboard: document.getElementById("dashboard-view"),
     movimientos: document.getElementById("movimientos-view"),
@@ -1466,7 +1466,7 @@ async function loadBootstrap() {
       movements: normalizeMovements(data.movements),
       programmingMethods: normalizeProgrammingMethods(data.programmingMethods),
       programmingExercises: normalizeProgrammingExercises(data.programmingExercises),
-      classPrograms: normalizeClassPrograms(data.classPrograms),
+      classPrograms: normalizeClassPrograms(data.classPrograms).filter((item) => !item.sport),
     };
 
     const previousSelectedMovement = state.portfolioMovements.find(
@@ -1540,6 +1540,10 @@ function setAuthenticatedUser(user) {
     return false;
   }
 
+  if (["atleta", "entrenador"].includes(user.role)) {
+    window.location.replace("./deportes.html");
+    return false;
+  }
   showApp();
   return true;
 }

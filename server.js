@@ -1,6 +1,7 @@
 require("dotenv").config();
 
 const express = require("express");
+const { sportsRouter, sportsOnly } = require("./server/sports");
 const path = require("path");
 const officeCrypto = require("officecrypto-tool");
 const XLSX = require("xlsx");
@@ -179,8 +180,13 @@ app.use("/api", asyncHandler(async (req, res, next) => {
     });
   }
 
+  if (sportsOnly(user) && req.path !== "/auth/change-password" && !req.path.startsWith("/sports/")) {
+    return res.status(403).json({ error: "Este perfil solo tiene acceso al portal deportivo." });
+  }
   next();
 }));
+
+app.use("/api/sports", sportsRouter());
 
 app.post("/api/auth/change-password", asyncHandler(async (req, res) => {
   const currentPassword = String(req.body.currentPassword || "");
@@ -244,6 +250,7 @@ app.get("/api/users", requireAdmin, asyncHandler(async (_req, res) => {
 app.post("/api/users", requireAdmin, asyncHandler(async (req, res) => {
   const payload = normalizeUserPayload(req.body);
   validateUserCreationPayload(payload);
+  if (sportsOnly(payload)) throw httpError(400, "Crea las cuentas deportivas en el portal de deportes.");
 
   const user = await createAppUser({
     ...payload,
@@ -1225,7 +1232,7 @@ app.put(
               general_notes = $9,
               updated_by_user_id = $10,
               updated_at = now()
-            where id = $1
+            where id = $1 and sport is null
             returning id
           `,
           [
@@ -1378,6 +1385,7 @@ app.delete(
         delete from class_program_enrollments
         where id = $1
           and class_program_id = $2
+          and exists (select 1 from class_programs where id = $2 and sport is null)
         returning id
       `,
       [enrollmentId, programId]
@@ -1420,6 +1428,7 @@ app.put(
             from class_program_enrollments
             where id = $1
               and class_program_id = $2
+              and exists (select 1 from class_programs where id = $2 and sport is null)
             limit 1
           `,
           [enrollmentId, programId]
@@ -7903,7 +7912,7 @@ async function assertClassProgramExists(programId) {
     `
       select id
       from class_programs
-      where id = $1
+      where id = $1 and sport is null
       limit 1
     `,
     [programId]
@@ -8082,6 +8091,7 @@ function mapClassProgramRow(row, items = [], enrollments = []) {
   return {
     id: Number(row.id),
     classDate: normalizeDateOnly(row.class_date),
+    sport: row.sport || "",
     title: row.title,
     classGroup: row.class_group || "",
     focusArea: row.focus_area || "",
@@ -10340,6 +10350,7 @@ async function start() {
   await ensureClientRoleColumns();
   await ensureInventoryDecimalColumns();
   await query(require("node:fs").readFileSync(path.join(__dirname, "server", "cash-controls.sql"), "utf8"));
+  await query(require("node:fs").readFileSync(path.join(__dirname, "server", "sports.sql"), "utf8"));
   await ensureUserActivitiesSchema();
   await ensureMerchandiseOrdersSchema();
   await ensureProgrammingExerciseFamiliesConstraint();
