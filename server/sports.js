@@ -122,43 +122,31 @@ async function publish(client, user, body) {
     join app_users cu on cu.id = r.coach_id and cu.is_active and cu.role = 'entrenador'
     where r.coach_id = $1 and r.sport = $2 and a.classification = $2 and a.id = any($3::bigint[])`, [coach, sport, athletes]);
   check(roster.rowCount === athletes.length, "Solo puedes asignar atletas de tu grupo y disciplina.", 403);
-  const targets = sport === "HYROX" ? await references(client, athletes, !body.programId && Array.isArray(body.items) ? body.items : []) : {};
-  let programId;
-  if (body.programId) {
-    check(user.role === "administrador", "Solo el administrador puede vincular clases existentes.", 403);
-    programId = id(body.programId);
-    const linked = await client.query(`
-      update class_programs p set sport = $2, coach_id = $3, updated_by_user_id = $4, updated_at = now()
-      where p.id = $1 and p.sport is null and p.is_active
-        and exists (select 1 from class_program_items where class_program_id = p.id)
-        and not exists (select 1 from class_program_enrollments where class_program_id = p.id)
-      returning id`, [programId, sport, coach, user.id]);
-    check(linked.rowCount, "La clase ya tiene inscritos, no tiene ejercicios o no está disponible.", 409);
-  } else {
-    const title = field(body.title, 160);
-    const date = field(body.date, 10);
-    check(title && /^\d{4}-\d{2}-\d{2}$/.test(date) && !isNaN(Date.parse(date)) &&
-      new Date(date).toISOString().slice(0,10) === date, "Indica el título y una fecha válida.");
-    check(Array.isArray(body.items) && body.items.length && body.items.length <= 80, "Agrega de 1 a 80 ejercicios.");
-    const { rows: [program] } = await client.query(`
-      insert into class_programs (class_date, title, method_id, sport, coach_id, created_by_user_id, updated_by_user_id)
-      select $1, $2, id, $3, $4, $5, $5 from programming_methods where id = $6 and is_active returning id`,
-      [date, title, sport, coach, user.id, id(body.methodId)]);
-    check(program, "Método inválido.");
-    programId = program.id;
-    for (const [i, item] of body.items.entries()) {
-      const saved = await client.query(`
-        insert into class_program_items (class_program_id, sort_order, exercise_id, prescription)
-        select $1, $2, id, $3 from programming_exercises where id = $4 and is_active
-        returning (select name from programming_exercises where id = $4) as name`,
-        [programId, i + 1, field(item.prescription, 300), id(item.exerciseId)]);
-      check(saved.rowCount, "Ejercicio no disponible.");
-      if (sport === "HYROX" && item.reference) {
-        check(require("../hyrox").referenceFor(saved.rows[0].name)?.key === item.reference,
-          "La prueba de referencia no corresponde al ejercicio.");
-      }
-    }
-  }
+  const programId = id(body.programId);
+  const program = await client.query(`
+    select p.id from class_programs p
+    where p.id = $1 and p.sport = $2 and p.is_active and p.coach_id is null
+      and not exists (select 1 from class_program_enrollments where class_program_id = p.id)
+    for update`, [programId, sport]);
+  check(program.rowCount, "La clase ya fue asignada o no corresponde a esta disciplina.", 409);
+  const { rows: items } = await client.query(`
+    select i.id, x.name from class_program_items i join programming_exercises x on x.id = i.exercise_id
+    where i.class_program_id = $1 order by i.sort_order`, [programId]);
+  check(items.length, "La clase no tiene ejercicios.", 409);
+  const percentages = body.percentages || {};
+  check(typeof percentages === "object" && !Array.isArray(percentages) &&
+    Object.keys(percentages).every(key => items.some(item => String(item.id) === key)),
+    "Los ejercicios cambiaron. Vuelve a elegir la clase.", 409);
+  const targets = sport === "HYROX" ? await references(client, athletes, items.map(item => {
+    const percent = percentages[item.id];
+    if (percent == null || percent === "") return {};
+    const test = require("../hyrox").referenceFor(item.name);
+    check(test && Number(percent) > 0 && Number(percent) <= 100, "Porcentaje no válido para el ejercicio.");
+    return { reference: test.key, percent };
+  })) : {};
+  await client.query(`
+    update class_programs set coach_id = $2, updated_by_user_id = $3, updated_at = now()
+    where id = $1`, [programId, coach, user.id]);
   await client.query(`
     insert into class_program_enrollments (class_program_id, athlete_id, created_by_user_id, updated_by_user_id, hyrox_targets)
     select $1, athlete_id, $3, $3, coalesce($4::jsonb -> athlete_id::text, '{}')
@@ -327,8 +315,16 @@ function sportsRouter() {
       join app_users au on au.id = a.user_id and au.is_active
       where a.classification = r.sport and ($1 or r.coach_id = $2) order by a.full_name`, [isAdmin, user.id])).rows;
     data.canSwitch = !isAdmin && data.roster.some(a => a.isSelf);
-    data.methods = (await query("select id, name from programming_methods where is_active order by sort_order, name")).rows;
-    data.exercises = (await query("select id, name from programming_exercises where is_active order by name")).rows;
+    data.classes = (await query(`
+      select p.id, p.title, p.sport, p.class_date::text as date,
+        json_agg(json_build_object('id', i.id, 'name', x.name, 'plan', i.prescription)
+          order by i.sort_order) as items
+      from class_programs p join class_program_items i on i.class_program_id = p.id
+      join programming_exercises x on x.id = i.exercise_id
+      where p.is_active and p.sport is not null and p.coach_id is null
+        and not exists (select 1 from class_program_enrollments e where e.class_program_id = p.id)
+        and ($1 or exists (select 1 from sport_roster r where r.coach_id = $2 and r.sport = p.sport))
+      group by p.id order by p.class_date desc, p.id desc`, [isAdmin, user.id])).rows;
     if (isAdmin) {
       data.coaches = (await query("select id, full_name as name from app_users where role = 'entrenador' and is_active order by full_name")).rows;
       data.sportAdmins = (await query(`
@@ -341,11 +337,6 @@ function sportsRouter() {
         order by u.username`)).rows;
       data.athletes = (await query(`select id, full_name as name, user_id as "userId", wodbuster_id as "externalId",
         classification from athletes where is_active order by full_name`)).rows;
-      data.classes = (await query(`
-        select p.id, p.title, p.class_date::text as date from class_programs p
-        where p.is_active and p.sport is null and exists (select 1 from class_program_items i where i.class_program_id = p.id)
-        and not exists (select 1 from class_program_enrollments e where e.class_program_id = p.id)
-        order by p.class_date desc`)).rows;
     }
     return data;
   }));

@@ -82,8 +82,21 @@ async function test(client) {
   await assert.rejects(account("atleta", "duplicate", 1), { status: 409 });
   await assignRoster(client, { coachId: coach.id, athleteId: 1, sport: "HYROX" });
   await assignRoster(client, { coachId: other.id, athleteId: 2, sport: "Fútbol" });
-  const workout = { title: "Prueba", date: "2020-01-01", methodId: 1, sport: "HYROX",
-    athleteIds: [1], items: [{ exerciseId: 1, prescription: "500 m", reference: "row", percent: 70 }, { exerciseId: 2 }] };
+  async function program(sport, athleteId, date = "2020-01-01") {
+    const { rows: [saved] } = await client.query(`
+      insert into class_programs (class_date, title, method_id, sport, created_by_user_id, updated_by_user_id)
+      values ($1,'Prueba',1,$2,100,100) returning id`, [date, sport]);
+    const { rows: [row] } = await client.query(`
+      insert into class_program_items (class_program_id, sort_order, exercise_id, prescription)
+      values ($1,1,1,'500 m'), ($1,2,2,'') returning id`, [saved.id]);
+    return { programId: saved.id, sport, athleteIds: [athleteId], percentages: sport === "HYROX" ? { [row.id]: 70 } : {} };
+  }
+  const normal = await program(null, 1);
+  const workout = await program("HYROX", 1);
+  const football = await program("Fútbol", 2);
+  await assert.rejects(publish(client, coach, { ...workout, programId: normal.programId }), { status: 409 });
+  await assert.rejects(publish(client, coach, { ...workout, programId: football.programId }), { status: 409 });
+  await assert.rejects(publish(client, coach, { ...workout, programId: undefined }), { status: 400 });
   assert.equal(hyrox.tests.length, 11);
   assert.equal(hyrox.pace(hyrox.tests[0], "25:00"), "5:00 / km");
   assert.equal(hyrox.pace(hyrox.tests[1], "8:20"), "2:05 / 500 m");
@@ -108,8 +121,15 @@ async function test(client) {
   await saveAssessment(client, athlete, 1, { ...first, revision: 3 });
   await saveAssessment(client, coach, 1, { ...first, revision: 4, status: "approved" });
   await assert.rejects(publish(client, other, { ...workout, coachId: coach.id }), { status: 403 });
+  await assert.rejects(publish(client, coach, { ...workout, percentages: { 9999: 70 } }), { status: 409 });
   await publish(client, coach, workout);
-  await publish(client, other, { ...workout, sport: "Fútbol", athleteIds: [2] });
+  await assert.rejects(publish(client, coach, workout), { status: 409 });
+  await publish(client, other, football);
+  const { rows: savedClasses } = await client.query("select sport, coach_id from class_programs order by id");
+  assert.deepEqual(savedClasses.map(c => c.sport), [null, "HYROX", "Fútbol"]);
+  assert.equal(savedClasses[0].coach_id, null);
+  assert.equal((await client.query("select id from class_program_items")).rowCount, 6);
+  console.log("Programación: tres públicos el mismo día sin duplicar clases ni ejercicios.");
   const [session] = await readSessions(client, athlete);
   assert.equal(session.items[0].target.value, "2:59 / 500 m");
   await saveAssessment(client, athlete, 1, { revision: 0, status: "submitted", marks: { ...marks, row: { value: "7:00" } } });
@@ -135,7 +155,7 @@ async function test(client) {
   body.items[0].time = "01:58";
   await saveSession(client, athlete, session.id, { ...body, revision: 3 });
   await saveSession(client, coach, session.id, { status: "approved", revision: 4 });
-  await publish(client, coach, { ...workout, date: "2020-01-02" });
+  await publish(client, coach, await program("HYROX", 1, "2020-01-02"));
   const [next, previous] = await readSessions(client, athlete);
   assert.equal(next.items[0].target.value, "2:30 / 500 m");
   assert.equal(previous.status, "approved");
@@ -167,7 +187,7 @@ async function test(client) {
   const [evaluation] = await readAssessments(client, self);
   assert.equal(String(evaluation.athleteId), String(own.id));
   await saveAssessment(client, coach, own.id, { id: evaluation.current.id, revision: 1, status: "approved" });
-  await publish(client, coach, { ...workout, athleteIds: [own.id] });
+  await publish(client, coach, await program("HYROX", own.id));
   const [personal] = await readSessions(client, self);
   assert.equal(personal.items[0].target.value, "2:59 / 500 m");
   await saveSession(client, self, personal.id, { ...body, items: body.items.map((item, i) =>
@@ -175,7 +195,7 @@ async function test(client) {
   await saveSession(client, coach, personal.id, { status: "approved", revision: 1 });
   assert.equal((await readSessions(client, self))[0].status, "approved");
   await classify(client, person, "Fútbol");
-  await publish(client, coach, { ...workout, sport: "Fútbol", athleteIds: [own.id] });
+  await publish(client, coach, await program("Fútbol", own.id));
   await client.query("create temp table app_sessions (user_id bigint)");
   await client.query("insert into app_sessions values ($1), ($2)", [athlete.id, admin.id]);
   await client.query("update app_users set role = 'administrador' where id = $1", [athlete.id]);

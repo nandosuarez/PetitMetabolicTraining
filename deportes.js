@@ -153,23 +153,14 @@ function management() {
           .map(a => ({ ...a, name: a.name + " · " + a.classification })), "Selecciona")}</select></label>
       </div><div class="actions"><button class="primary-button">Agregar al grupo</button></div></form>
     </details>` : "") + `
-    <details><summary>Programar sesión</summary>
+    <details><summary>Asignar clase</summary>
+      <p>Elige una clase guardada en Programación. Solo aparecen las de la disciplina del grupo que aún no se han asignado.</p>
       <form id="publish">
         <label>Grupo<select name="group" required></select></label>
         <div id="group-info" aria-live="polite"></div>
         <div id="session-setup" hidden>
-        <div class="fields">${admin ? `<label>Clase de Programación<select name="programId">${choices(data.classes.map((c) =>
-          ({ id: c.id, name: day(c.date) + " · " + c.title })), "Crear sesión nueva")}</select></label>` : ""}
-        </div>
-        <div id="new-class">
-          <div class="fields">
-            <label>Fecha<input type="date" name="date" value="${today()}" required></label>
-            <label>Sesión<input name="title" maxlength="160" required placeholder="Ej. Fuerza y resistencia"></label>
-            <label>Método<select name="methodId" required>${choices(data.methods, "Selecciona")}</select></label>
-          </div>
+          <label>Clase de Programación<select name="programId" required></select></label>
           <div id="exercises"></div>
-          <button type="button" id="add" class="ghost-button">Agregar ejercicio</button>
-        </div>
         <div class="actions"><button class="primary-button">Publicar sesión</button></div>
         </div>
       </form>
@@ -224,47 +215,25 @@ function management() {
       return `<label class="check"><input type="checkbox" name="athleteIds" value="${a.id}" ${ready ? "" : "disabled"}>${safe(a.name)}${self}${ready ? "" : " · Evaluación pendiente"}</label>`;
     }).join("")}</div>` : groups.size ? "Elige el grupo para ver sus atletas." :
       admin ? "Agrega atletas en Configurar grupos para programar una sesión." : "El administrador aún no te ha asignado atletas.";
-    for (const row of el("exercises").children) row.querySelector("select").onchange();
+    const classes = data.classes.filter(c => c.sport === group?.sport);
+    form.programId.innerHTML = choices(classes.map(c => ({ ...c, name: day(c.date) + " · " + c.title })),
+      classes.length ? "Selecciona una clase" : "No hay clases pendientes para este grupo");
+    form.programId.onchange();
   }
   groupSelect.onchange = showAthletes;
-  if (admin) {
-    form.programId.onchange = () => {
-      el("new-class").hidden = Boolean(form.programId.value);
-      el("new-class").querySelectorAll("input,select").forEach((input) => input.disabled = el("new-class").hidden);
-    };
-  }
-  showAthletes();
-  el("add").onclick = () => {
-    const row = document.createElement("div");
-    row.className = "exercise session-exercise";
-    row.innerHTML = `<label>Ejercicio<select name="exerciseId" required>${choices(data.exercises, "Selecciona")}</select></label>
-      <label>Indicaciones<input name="prescription" placeholder="Ej. 3 × 10 · 15 kg" maxlength="300"></label>
-      <button type="button" class="ghost-button">Quitar</button>
-      <div class="reference" hidden><label class="check"><input type="checkbox">Usar marca personal</label>
-        <label hidden><span></span><input type="number" min="1" max="100" step="0.1" name="percent" placeholder="70" disabled required></label>
+  form.programId.onchange = () => {
+    const selected = data.classes.find(c => String(c.id) === form.programId.value);
+    el("exercises").innerHTML = (selected?.items || []).map(item => {
+      const test = selected.sport === "HYROX" && hyrox.referenceFor(item.name);
+      return `<div class="exercise">
+        <strong>${safe(item.name)}</strong>
+        <span>${safe(item.plan)}</span>
+        ${test ? `<label>% de ${test.divisor ? "velocidad" : test.unit === "kg" ? "carga" : "potencia"} · ${safe(test.title)}
+          <input type="number" min="0.1" max="100" step="0.1" data-percent="${safe(item.id)}" placeholder="Opcional"></label>` : ""}
       </div>`;
-    const exercise = row.querySelector("select");
-    const ref = row.querySelector(".reference");
-    const toggle = ref.querySelector("input[type=checkbox]");
-    const percent = ref.querySelector("[name=percent]");
-    toggle.onchange = () => {
-      percent.disabled = !toggle.checked;
-      percent.closest("label").hidden = !toggle.checked;
-      if (!toggle.checked) percent.value = "";
-    };
-    exercise.onchange = () => {
-      const selected = data.exercises.find(e => String(e.id) === exercise.value);
-      const test = groups.get(groupSelect.value)?.sport === "HYROX" && hyrox.referenceFor(selected?.name);
-      ref.hidden = !test;
-      toggle.checked = false;
-      toggle.onchange();
-      row.dataset.reference = test?.key || "";
-      if (test) ref.querySelector("span").textContent = "% de " + (test.divisor ? "velocidad" : test.unit === "kg" ? "carga" : "potencia") + " · " + test.title;
-    };
-    row.querySelector("button").onclick = () => row.remove();
-    el("exercises").append(row);
+    }).join("");
   };
-  el("add").click();
+  showAthletes();
   form.onsubmit = (event) => {
     const values = new FormData(form);
     const body = Object.fromEntries(values);
@@ -278,11 +247,8 @@ function management() {
       event.preventDefault();
       return message("Selecciona al menos un atleta habilitado.", true);
     }
-    body.items = body.programId ? [] : [...el("exercises").children].map(row => {
-      const percent = row.querySelector("[name=percent]");
-      return { exerciseId: row.querySelector("select").value, prescription: row.querySelector("[name=prescription]").value,
-        reference: percent.disabled ? "" : row.dataset.reference, percent: percent.disabled ? "" : percent.value };
-    });
+    body.percentages = Object.fromEntries([...el("exercises").querySelectorAll("[data-percent]")]
+      .filter(input => input.value).map(input => [input.dataset.percent, input.value]));
     submit(event, "sports/sessions", "POST", body, "Sesión publicada.");
   };
 }

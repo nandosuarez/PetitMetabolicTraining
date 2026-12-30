@@ -467,6 +467,8 @@ const elements = {
   programFormTitle: document.getElementById("program-form-title"),
   programId: document.getElementById("program-id"),
   programDate: document.getElementById("program-date"),
+  programSport: document.getElementById("program-sport"),
+  programFilterSport: document.getElementById("program-filter-sport"),
   programTitle: document.getElementById("program-title"),
   programClassGroup: document.getElementById("program-class-group"),
   programMethod: document.getElementById("program-method"),
@@ -990,6 +992,7 @@ function bindEvents() {
   addListener(elements.programItemCondition, "change", renderProgramDraftState);
   [
     elements.programDate,
+    elements.programSport,
     elements.programTitle,
     elements.programMethod,
     elements.programDuration,
@@ -999,7 +1002,7 @@ function bindEvents() {
     addListener(input, "input", renderProgramDraftState);
     addListener(input, "change", renderProgramDraftState);
   });
-  [elements.programFilterDate, elements.programFilterMethod, elements.programFilterQuery].forEach(
+  [elements.programFilterDate, elements.programFilterMethod, elements.programFilterQuery, elements.programFilterSport].forEach(
     (input) => {
       addListener(input, "input", renderProgrammingPrograms);
       addListener(input, "change", renderProgrammingPrograms);
@@ -1466,7 +1469,7 @@ async function loadBootstrap() {
       movements: normalizeMovements(data.movements),
       programmingMethods: normalizeProgrammingMethods(data.programmingMethods),
       programmingExercises: normalizeProgrammingExercises(data.programmingExercises),
-      classPrograms: normalizeClassPrograms(data.classPrograms).filter((item) => !item.sport),
+      classPrograms: normalizeClassPrograms(data.classPrograms),
     };
 
     const previousSelectedMovement = state.portfolioMovements.find(
@@ -9619,6 +9622,7 @@ function renderProgramDraftState() {
         dayLabel: formatProgramDayLabel(classDate),
         dateLabel: formatProgramShortDate(classDate),
         title: previewTitle,
+        sport: elements.programSport.value,
         methodName: selectedMethod?.name || "",
         workoutHeadline: buildProgramWorkoutHeadline({
           focusArea: elements.programFocus?.value || "",
@@ -9810,11 +9814,17 @@ async function handleProgramSubmit(event) {
 
     await loadBootstrap();
     resetProgramForm();
+    elements.programDate.value = payload.classDate;
+    elements.programFilterDate.value = payload.classDate;
+    elements.programFilterSport.value = "all";
+    renderProgrammingPrograms();
+    renderProgramDraftState();
     switchView("programacion", {
       programmingPanel: "clases",
     });
     elements.programFeedback.textContent =
-      programId > 0
+      payload.sport ? "Clase guardada. En Deportes → Asignar clase, elige el grupo y los atletas."
+      : programId > 0
         ? "Programación actualizada correctamente."
         : "Clase programada correctamente.";
   } catch (error) {
@@ -10056,6 +10066,8 @@ async function handleProgramsTableClick(event) {
       elements.programFilterDate.value = program.classDate || getCurrentIsoDate();
     }
     elements.programTitle.value = program.title || "";
+    elements.programSport.value = program.sport || "";
+    elements.programSport.disabled = Boolean(program.enrollments.length);
     elements.programClassGroup.value = program.classGroup || "";
     fillProgrammingMethodSelects({
       programMethod: String(program.methodId || ""),
@@ -10253,6 +10265,7 @@ function resetProgramForm() {
   }
 
   elements.programForm.reset();
+  elements.programSport.disabled = false;
   elements.programId.value = "";
   elements.programFormTitle.textContent = "Armar clase";
   elements.programDate.value = getCurrentIsoDate();
@@ -10606,6 +10619,7 @@ function resetProgrammingAthleteForm() {
 function buildProgramPayload() {
   return {
     classDate: elements.programDate.value,
+    sport: elements.programSport.value,
     title: elements.programTitle.value.trim(),
     classGroup: elements.programClassGroup.value.trim(),
     focusArea: elements.programFocus.value.trim(),
@@ -11087,6 +11101,8 @@ function getFilteredClassPrograms() {
       if (!isBetween(program.classDate, start, end)) {
         return false;
       }
+      const audience = elements.programFilterSport.value;
+      if (audience !== "all" && audience !== (program.sport || "")) return false;
 
       if (selectedMethod && String(program.methodId) !== selectedMethod) {
         return false;
@@ -11099,6 +11115,7 @@ function getFilteredClassPrograms() {
       return normalizeSearchValue(
         [
           program.title,
+          program.sport || "Usuarios normales",
           program.classGroup,
           program.focusArea,
           program.methodName,
@@ -11337,6 +11354,8 @@ function renderProgramWeekCard(program) {
     dayLabel: formatProgramDayLabel(program.classDate),
     dateLabel: formatProgramShortDate(program.classDate),
     title: program.title,
+    sport: program.sport,
+    published: program.published,
     methodName: program.methodName || "",
     workoutHeadline: buildProgramWorkoutHeadline({
       focusArea: program.focusArea,
@@ -11358,6 +11377,8 @@ function renderProgramPreviewCard({
   dayLabel = "",
   dateLabel = "",
   title = "",
+  sport = "",
+  published = false,
   methodName = "",
   workoutHeadline = "",
   items = [],
@@ -11379,7 +11400,7 @@ function renderProgramPreviewCard({
     ? ""
     : `
         <div class="program-card-actions">
-          <button
+          ${sport ? "" : `<button
             class="table-button icon-button"
             type="button"
             data-program-roster-id="${escapeHtml(String(programId))}"
@@ -11392,8 +11413,8 @@ function renderProgramPreviewCard({
               <path d="M20 8v6"></path>
               <path d="M17 11h6"></path>
             </svg>
-          </button>
-          <button
+          </button>`}
+          ${published ? "" : `<button
             class="table-button icon-button"
             type="button"
             data-program-edit-id="${escapeHtml(String(programId))}"
@@ -11404,7 +11425,7 @@ function renderProgramPreviewCard({
               <path d="M4 20h4l10-10-4-4L4 16v4Z"></path>
               <path d="m12 6 4 4"></path>
             </svg>
-          </button>
+          </button>`}
           <button
             class="table-button icon-button ${isActive ? "danger" : ""}"
             type="button"
@@ -11431,6 +11452,9 @@ function renderProgramPreviewCard({
         ${actionsMarkup}
       </div>
       <div class="program-card-badge">${escapeHtml(title || "Clase sin nombre")}</div>
+      <div class="program-card-method">${escapeHtml(sport === "HYROX" ? "Atletas HYROX" : sport || "Usuarios normales")}
+        ${sport && !isDraft ? (published ? " · Publicada" : " · Pendiente de asignar") : ""}
+      </div>
       ${
         !isDraft
           ? `<div class="program-card-athletes">${escapeHtml(

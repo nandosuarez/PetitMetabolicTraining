@@ -1157,6 +1157,7 @@ app.post(
           `
             insert into class_programs (
               class_date,
+              sport,
               title,
               class_group,
               focus_area,
@@ -1168,7 +1169,7 @@ app.post(
               created_by_user_id,
               updated_by_user_id
             )
-            values ($1, $2, $3, $4, $5, $6, $7, $8, true, $9, $9)
+            values ($1, $10, $2, $3, $4, $5, $6, $7, $8, true, $9, $9)
             returning id
           `,
           [
@@ -1181,6 +1182,7 @@ app.post(
             payload.objective,
             payload.generalNotes,
             userId,
+            payload.sport,
           ]
         );
 
@@ -1223,6 +1225,7 @@ app.put(
             update class_programs
             set
               class_date = $2,
+              sport = $11,
               title = $3,
               class_group = $4,
               focus_area = $5,
@@ -1232,7 +1235,9 @@ app.put(
               general_notes = $9,
               updated_by_user_id = $10,
               updated_at = now()
-            where id = $1 and sport is null
+            where id = $1 and coach_id is null
+              and ((sport is null and $11::text is null)
+                or not exists (select 1 from class_program_enrollments where class_program_id = $1))
             returning id
           `,
           [
@@ -1246,11 +1251,12 @@ app.put(
             payload.objective,
             payload.generalNotes,
             userId,
+            payload.sport,
           ]
         );
 
         if (!result.rows.length) {
-          throw httpError(404, "Programación no encontrada.");
+          throw httpError(409, "No puedes modificar una sesión publicada ni cambiar el público de una clase con inscritos.");
         }
 
         await replaceClassProgramItems(client, programId, payload.items);
@@ -6063,6 +6069,7 @@ function normalizeClassProgramPayload(body) {
 
   return {
     classDate: String(body.classDate || "").trim(),
+    sport: String(body.sport || "").trim() || null,
     title: String(body.title || "").trim(),
     classGroup: String(body.classGroup || "").trim(),
     focusArea: String(body.focusArea || "").trim(),
@@ -6123,6 +6130,9 @@ function validateProgrammingExercisePayload(payload) {
 }
 
 function validateClassProgramPayload(payload) {
+  if (payload.sport !== null && !["HYROX", "Fútbol"].includes(payload.sport)) {
+    throw httpError(400, "Selecciona un público válido para la clase.");
+  }
   if (!payload.classDate) {
     throw httpError(400, "La fecha de la clase es obligatoria.");
   }
@@ -8092,6 +8102,7 @@ function mapClassProgramRow(row, items = [], enrollments = []) {
     id: Number(row.id),
     classDate: normalizeDateOnly(row.class_date),
     sport: row.sport || "",
+    published: row.coach_id != null,
     title: row.title,
     classGroup: row.class_group || "",
     focusArea: row.focus_area || "",
