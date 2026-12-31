@@ -149,7 +149,7 @@ create table if not exists app_users (
   id bigserial primary key,
   username text not null unique,
   full_name text not null default '',
-  role text not null check (role in ('administrador', 'asistente_operativo', 'contador', 'atleta', 'entrenador')),
+  role text not null check (role in ('administrador', 'asistente_operativo', 'contador', 'atleta', 'entrenador', 'programador')),
   password_hash text not null,
   password_salt text not null,
   password_iterations integer not null,
@@ -250,7 +250,7 @@ alter table app_users
   alter column role set not null,
   drop constraint if exists app_users_role_check,
   add constraint app_users_role_check
-    check (role in ('administrador', 'asistente_operativo', 'contador', 'atleta', 'entrenador'));
+    check (role in ('administrador', 'asistente_operativo', 'contador', 'atleta', 'entrenador', 'programador'));
 
 create table if not exists app_sessions (
   id bigserial primary key,

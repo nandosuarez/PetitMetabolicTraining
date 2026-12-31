@@ -702,7 +702,7 @@ function initProgrammingSimplifiedUi() {
   hideProgrammingField(elements.programClassGroup);
   hideProgrammingField(elements.programDuration);
   hideProgrammingField(elements.programObjective);
-  hideProgrammingField(elements.programItemBlock);
+  syncSportLineFields();
   hideProgrammingField(elements.programItemMethod);
   hideProgrammingField(elements.programItemPrescription);
   hideProgrammingField(elements.programItemNotes);
@@ -928,6 +928,8 @@ function bindEvents() {
   addListener(elements.programForm, "submit", handleProgramSubmit);
   addListener(elements.cancelProgramEdit, "click", resetProgramForm);
   addListener(elements.addProgramItem, "click", handleProgramItemAdd);
+  addListener(elements.programSport, "change", syncSportLineFields);
+  addListener(document.getElementById("sport-goal"), "change", syncSportLineFields);
   addListener(elements.cancelProgramItemEdit, "click", resetProgramItemForm);
   addListener(elements.programItemFamily, "change", () => {
     fillProgrammingExerciseSelect({
@@ -1426,7 +1428,7 @@ async function loadBootstrap() {
     const previousSelectedCollectionId = selectedCollectionMovementId;
     const previousSelectedCollectionClientKey = selectedCollectionClientKey;
     const [data, usersPayload] = await Promise.all([
-      apiRequest("/api/bootstrap"),
+      apiRequest(isProgrammerUser() ? "/api/programming/bootstrap" : "/api/bootstrap"),
       isAdminUser()
         ? apiRequest("/api/users")
         : Promise.resolve({ users: [] }),
@@ -1500,6 +1502,14 @@ async function loadBootstrap() {
       selectedCollectionMovementId = null;
     }
 
+    if (isProgrammerUser()) {
+      fillProgrammingFamilySelects();
+      resetProgramForm();
+      resetProgramExerciseForm();
+      renderProgrammingView();
+      setStatus("Programación actualizada");
+      return;
+    }
     hydrateStaticOptions();
     if (!elements.movementId.value) {
       resetMovementForm();
@@ -1609,6 +1619,10 @@ function isAdminUser() {
   return authState.user?.role === "administrador";
 }
 
+function isProgrammerUser() {
+  return authState.user?.role === "programador";
+}
+
 function isAssistantUser() {
   return authState.user?.role === "asistente_operativo";
 }
@@ -1626,6 +1640,7 @@ function canWriteOperations() {
 }
 
 function getAllowedViews() {
+  if (isProgrammerUser()) return ["programacion"];
   if (isAdminUser()) {
     return [
       "dashboard",
@@ -1677,6 +1692,7 @@ function getAllowedViews() {
 }
 
 function defaultViewForCurrentUser() {
+  if (isProgrammerUser()) return "programacion";
   if (isAssistantUser()) {
     return "movimientos";
   }
@@ -1722,6 +1738,9 @@ function hasViewAccess(view) {
 
 function applyRoleVisibility() {
   const allowedViews = new Set(getAllowedViews());
+  document.querySelectorAll("[data-hide-programmer], .sidebar-card, .agent-launch-link").forEach(element => {
+    element.classList.toggle("is-hidden", isProgrammerUser());
+  });
 
   elements.navLinks.forEach((button) => {
     button.classList.toggle("is-hidden", !allowedViews.has(button.dataset.view));
@@ -1745,6 +1764,7 @@ function roleLabel(role) {
     administrador: "Administrador",
     asistente_operativo: "Asistente operativo",
     contador: "Contador",
+    programador: "Programador",
   }[role] || "Sin perfil";
 }
 
@@ -2030,6 +2050,7 @@ function setClientPanel(panel) {
 }
 
 function normalizeProgrammingPanel(panel) {
+  if (isProgrammerUser() && panel !== "biblioteca") return "clases";
   return ["clases", "atletas", "biblioteca", "metodos"].includes(panel)
     ? panel
     : defaultProgrammingPanelForCurrentUser();
@@ -3837,6 +3858,7 @@ function renderUsersView() {
     (item) => item.role === "asistente_operativo"
   );
   const accountants = users.filter((item) => item.role === "contador");
+  const programmers = users.filter((item) => item.role === "programador");
 
   elements.usersMetrics.innerHTML = `
     <div class="mini-stat"><span>Total usuarios</span><strong>${users.length}</strong></div>
@@ -3844,6 +3866,7 @@ function renderUsersView() {
     <div class="mini-stat"><span>Administradores</span><strong>${admins.length}</strong></div>
     <div class="mini-stat"><span>Asistentes operativos</span><strong>${assistants.length}</strong></div>
     <div class="mini-stat"><span>Contadores</span><strong>${accountants.length}</strong></div>
+    <div class="mini-stat"><span>Programadores</span><strong>${programmers.length}</strong></div>
   `;
 
   if (!users.length) {
@@ -3983,7 +4006,7 @@ function fillActivityAssigneeOptions() {
     return;
   }
 
-  const activeUsers = (state.users || []).filter((user) => user.isActive);
+  const activeUsers = (state.users || []).filter((user) => user.isActive && user.role !== "programador");
   elements.activityAssignee.innerHTML = activeUsers.length
     ? activeUsers
         .map(
@@ -9127,10 +9150,12 @@ function renderProgrammingView() {
   renderProgrammingPanels();
   renderProgrammingSummary();
   renderProgrammingPrograms();
-  renderProgramRosterManager();
-  renderProgrammingAthletesAdmin();
+  if (!isProgrammerUser()) {
+    renderProgramRosterManager();
+    renderProgrammingAthletesAdmin();
+    renderProgrammingMethodsReference();
+  }
   renderProgrammingExercisesLibrary();
-  renderProgrammingMethodsReference();
   renderProgramDraftState();
 }
 
@@ -9169,7 +9194,7 @@ function renderProgrammingSummary() {
       String(activeExercises.length),
       `${exercises.length} ejercicios en biblioteca`
     ),
-    createStatCard(
+    isProgrammerUser() ? "" : createStatCard(
       "Atletas activos",
       String(activeAthletes.length),
       `${athletes.length} atletas en base deportiva`
@@ -9823,13 +9848,58 @@ async function handleProgramSubmit(event) {
       programmingPanel: "clases",
     });
     elements.programFeedback.textContent =
-      payload.sport ? "Clase guardada. En Deportes → Asignar clase, elige el grupo y los atletas."
+      payload.sport && isProgrammerUser() ? "Clase guardada. El entrenador o administrador puede asignarla en Deportes."
+      : payload.sport ? "Clase guardada. En Deportes → Asignar clase, elige el grupo y los atletas."
       : programId > 0
         ? "Programación actualizada correctamente."
         : "Clase programada correctamente.";
   } catch (error) {
     elements.programFeedback.textContent = error.message;
   }
+}
+
+function syncSportLineFields() {
+  const sport = elements.programSport.value;
+  const get = id => document.getElementById(id);
+  const mode = get("sport-goal").value;
+  elements.programItemBlock.closest("label").classList.toggle("is-hidden", !sport);
+  get("sport-line-fields").hidden = !sport;
+  get("sport-goal-field").hidden = sport !== "HYROX";
+  get("sport-goal-values").hidden = sport !== "HYROX" || !mode;
+  get("sport-goal-help").textContent = mode === "pace"
+    ? "Escribe 0 para el ritmo de referencia, -15 para 15 s más rápido o 30 para 30 s más lento. Carrera: por km. Remo y SkiErg: por 500 m."
+    : "Ej. 70 o un rango de 70 a 78. Para variantes sin una prueba propia, escribe el porcentaje en Peso / carga.";
+  get("sport-low").placeholder = mode === "pace" ? "-15" : "70";
+  get("sport-high").placeholder = mode === "pace" ? "40" : "78";
+}
+
+function fillSportLine(item = {}) {
+  const plan = item.sportPlan || {};
+  elements.programItemBlock.value = item.blockName || "Workout";
+  for (const key of ["phase", "rest", "low", "high"]) {
+    document.getElementById("sport-" + key).value = plan[key] ?? "";
+  }
+  document.getElementById("sport-optional").checked = !!plan.optional;
+  document.getElementById("sport-goal").value = plan.mode || "";
+  syncSportLineFields();
+}
+
+function sportLinePlan(exerciseName) {
+  const get = id => document.getElementById("sport-" + id);
+  const sport = elements.programSport.value;
+  const plan = hyrox.plan({
+    phase: get("phase").value, rest: get("rest").value, optional: get("optional").checked,
+    mode: sport === "HYROX" ? get("goal").value : "", low: get("low").value, high: get("high").value,
+  }, sport);
+  if (plan.mode) hyrox.goal(hyrox.referenceFor(exerciseName), plan);
+  return plan;
+}
+
+function sportLineDetails(item) {
+  const plan = item.sportPlan || {};
+  const reference = hyrox.referenceFor(item.exerciseName);
+  return [plan.phase, plan.optional ? "Opcional" : "", plan.rest ? "Descanso: " + plan.rest : "",
+    plan.mode && reference ? hyrox.goal(reference, plan) : "", item.conditionNotes].filter(Boolean).join(" · ");
 }
 
 function handleProgramItemAdd() {
@@ -9852,7 +9922,7 @@ function handleProgramItemAdd() {
   });
 
   const draftItem = {
-    blockName: "Workout",
+    blockName: elements.programSport.value ? elements.programItemBlock.value.trim() || "Workout" : "Workout",
     exerciseId: Number(elements.programItemExercise.value || 0),
     exerciseName: selectedExercise?.name || "",
     exerciseFamily:
@@ -9868,6 +9938,11 @@ function handleProgramItemAdd() {
     coachNotes: "",
     methodFallbackName: selectedMainMethod?.name || "",
   };
+  try { draftItem.sportPlan = sportLinePlan(draftItem.exerciseName); }
+  catch (error) {
+    elements.programItemFeedback.textContent = error.message;
+    return;
+  }
 
   const validation = validateProgramItemDraft(draftItem);
   if (!validation.valid) {
@@ -9885,6 +9960,10 @@ function handleProgramItemAdd() {
   }
 
   resetProgramItemForm();
+  if (elements.programSport.value) {
+    elements.programItemBlock.value = draftItem.blockName;
+    document.getElementById("sport-phase").value = draftItem.sportPlan.phase;
+  }
   renderProgramDraftState();
   return;
   }
@@ -9945,6 +10024,7 @@ function handleProgramDraftItemsClick(event) {
     }
 
     elements.programItemDraftIndex.value = String(editIndex);
+    fillSportLine(item);
     elements.programItemFormTitle.textContent = "Editar línea";
     elements.addProgramItem.textContent = "Actualizar línea";
     if (elements.programItemFamily) {
@@ -10067,7 +10147,7 @@ async function handleProgramsTableClick(event) {
     }
     elements.programTitle.value = program.title || "";
     elements.programSport.value = program.sport || "";
-    elements.programSport.disabled = Boolean(program.enrollments.length);
+    elements.programSport.disabled = program.hasEnrollments || Boolean(program.enrollments.length);
     elements.programClassGroup.value = program.classGroup || "";
     fillProgrammingMethodSelects({
       programMethod: String(program.methodId || ""),
@@ -10080,6 +10160,7 @@ async function handleProgramsTableClick(event) {
     elements.programObjective.value = program.objective || "";
     elements.programNotes.value = program.generalNotes || "";
     programDraftItems = (program.items || []).map((item) => ({
+      sportPlan: item.sportPlan,
       blockName: item.blockName || "",
       exerciseId: Number(item.exerciseId || 0),
       exerciseName: item.exerciseName || "",
@@ -10302,9 +10383,7 @@ function resetProgramItemForm() {
   elements.programItemDraftIndex.value = "";
   elements.programItemFormTitle.textContent = "Agregar línea del workout";
   elements.addProgramItem.textContent = "Agregar línea";
-  if (elements.programItemBlock) {
-    elements.programItemBlock.value = "Workout";
-  }
+  fillSportLine();
   if (elements.programItemFamily) {
     elements.programItemFamily.value = currentFamily;
   }
@@ -10629,6 +10708,7 @@ function buildProgramPayload() {
     generalNotes: elements.programNotes.value.trim(),
     items: programDraftItems.map((item) => ({
       blockName: item.blockName,
+      sportPlan: item.sportPlan,
       exerciseId: Number(item.exerciseId || 0),
       methodId: item.methodId ? Number(item.methodId) : null,
       prescription: item.prescription,
@@ -11400,7 +11480,7 @@ function renderProgramPreviewCard({
     ? ""
     : `
         <div class="program-card-actions">
-          ${sport ? "" : `<button
+          ${sport || isProgrammerUser() ? "" : `<button
             class="table-button icon-button"
             type="button"
             data-program-roster-id="${escapeHtml(String(programId))}"
@@ -11426,7 +11506,7 @@ function renderProgramPreviewCard({
               <path d="m12 6 4 4"></path>
             </svg>
           </button>`}
-          <button
+          ${isProgrammerUser() && published ? "" : `<button
             class="table-button icon-button ${isActive ? "danger" : ""}"
             type="button"
             data-program-status-id="${escapeHtml(String(programId))}"
@@ -11438,7 +11518,7 @@ function renderProgramPreviewCard({
               <path d="M12 3v9"></path>
               <path d="M7.05 5.05a8 8 0 1 0 9.9 0"></path>
             </svg>
-          </button>
+          </button>`}
         </div>
       `;
 
@@ -11456,7 +11536,7 @@ function renderProgramPreviewCard({
         ${sport && !isDraft ? (published ? " · Publicada" : " · Pendiente de asignar") : ""}
       </div>
       ${
-        !isDraft
+        !isDraft && !isProgrammerUser()
           ? `<div class="program-card-athletes">${escapeHtml(
               `${enrollmentsCount} atleta${enrollmentsCount === 1 ? "" : "s"} inscrito${enrollmentsCount === 1 ? "" : "s"}`
             )}</div>`
@@ -11474,12 +11554,14 @@ function renderProgramPreviewCard({
           normalizedItems.length
             ? normalizedItems
                 .map(
-                  (item) =>
+                  (item, index) =>
                     `<div class="program-card-line-item">
+                      ${item.blockName && item.blockName !== "Workout" && item.blockName !== normalizedItems[index - 1]?.blockName
+                        ? `<strong class="program-block-title">${escapeHtml(item.blockName)}</strong>` : ""}
                       <div class="program-card-line">${escapeHtml(buildProgramDisplayLine(item))}</div>
                       ${
-                        item.conditionNotes
-                          ? `<div class="program-card-line-meta">${escapeHtml(item.conditionNotes)}</div>`
+                        sportLineDetails(item)
+                          ? `<div class="program-card-line-meta">${escapeHtml(sportLineDetails(item))}</div>`
                           : ""
                       }
                     </div>`

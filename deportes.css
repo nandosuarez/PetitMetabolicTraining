@@ -24,6 +24,12 @@
 .sports label { display: grid; gap: 6px; font-size: .94rem; }
 .sports .fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,180px),1fr)); gap: 12px; }
 .sports .exercise { background: #f4f6f1; padding: 16px; border-radius: 14px; border-left: 4px solid var(--accent); }
+.sports .assessment-test { margin: 0; }
+.sports .assessment-test summary small { color: #3a6000; }
+.sports .assessment-test .fields { margin-top: 12px; }
+.sports .assessment-test .test-feedback:empty { display: none; }
+.sports .assessment-test[data-dirty] .test-feedback { color: #8a4b13; }
+.sports [data-assessment] button:disabled { cursor: not-allowed; opacity: .5; }
 .sports #session-setup, .sports #exercises, .sports #new-class { display: grid; gap: 12px; }
 .sports #new-class > button { justify-self: start; }
 .sports .session-exercise {
@@ -38,6 +44,7 @@
 .sports .reference input[type=number] { max-width: 160px; }
 .sports .session-exercise button { padding: 10px 15px; align-self: end; }
 .sports h3 { margin: 0; font: 700 1.15rem var(--font-display); }
+.sports .block-title { margin: 8px 0 0; font: 700 1.3rem var(--font-display); }
 .sports p { margin: 7px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .sports .previous { color: #3a6000; font-size: .9rem; }
 .sports .check { display: flex; gap: 8px; align-items: center; margin: 10px 0; }

@@ -1,6 +1,7 @@
 require("dotenv").config();
 const assert = require("node:assert/strict");
 const { withClient, closePool } = require("../server/db");
+const { createAppUser } = require("../server/auth");
 const { createAccount, assignRoster, publish, saveSession, readSessions } = require("../server/sports");
 const { classify, linkCoachAthlete, sportsView, restoreAthlete } = require("../server/sports");
 const { directory, directoryWithStatus, requireMembership } = require("../server/sports-membership");
@@ -42,6 +43,7 @@ async function test(client) {
   await classify(client, people.get("52"), "Fútbol", 2);
   const athlete = await account("atleta", "athlete-a", 1);
   const second = await account("atleta", "athlete-b", 2);
+  await createAppUser({ client, role: "programador", username: "programador-prueba", password: "Temporal1234" });
   const schema = require("node:fs").readFileSync(require.resolve("../schema.sql"), "utf8");
   const start = schema.indexOf("alter table app_users");
   const end = schema.indexOf("create table if not exists app_sessions", start);
@@ -102,6 +104,12 @@ async function test(client) {
   assert.equal(hyrox.pace(hyrox.tests[1], "8:20"), "2:05 / 500 m");
   assert.equal(hyrox.pace(hyrox.tests[2], "8:20"), "2:05 / 500 m");
   assert.equal(hyrox.target(hyrox.tests[0], "25:00", 70), "7:09 / km");
+  const pacePlan = hyrox.plan({ mode: "pace", low: -15 }, "HYROX");
+  assert.equal(hyrox.goal(hyrox.referenceFor("Run"), pacePlan, "25:00"), "4:45 / km");
+  assert.equal(hyrox.goal(hyrox.referenceFor("SkiErg"), hyrox.plan({ mode: "pace", low: 8, high: 16 }, "HYROX"), "8:20"), "2:13–2:21 / 500 m");
+  assert.throws(() => hyrox.plan({ mode: "percent", low: 75, high: 65 }, "HYROX"));
+  assert.throws(() => hyrox.goal(hyrox.referenceFor("Box Squat"), pacePlan));
+  assert.throws(() => hyrox.plan({ mode: "pace", low: 0 }, "Fútbol"));
   assert.throws(() => hyrox.validate({run: {value: "10:60"}}, false));
   assert.throws(() => hyrox.validate({wall: {value: "4.5"}}, false));
   await assert.rejects(publish(client, coach, workout), { status: 409 });
@@ -111,15 +119,25 @@ async function test(client) {
   }]));
   const draft = { status: "draft", revision: 0, marks: { run: { value: "25:00" } } };
   await assert.rejects(saveAssessment(client, second, 1, draft), { status: 404 });
-  await saveAssessment(client, athlete, 1, draft);
+  const savedRun = await saveAssessment(client, athlete, 1, { ...draft, testKey: "run" });
+  assert.equal(savedRun.marks.run.value, "25:00");
+  const single = { id: savedRun.id, revision: savedRun.revision, status: "draft" };
+  await assert.rejects(saveAssessment(client, athlete, 1, { ...single, testKey: "wall", marks: { wall: { value: "30" } } }), { status: 400 });
+  await assert.rejects(saveAssessment(client, athlete, 1, { ...single, testKey: "invalid", marks }), { status: 400 });
+  const savedRow = await saveAssessment(client, athlete, 1, { ...single, testKey: "row", marks: { row: marks.row } });
+  assert.equal(savedRow.marks.run.value, "25:00");
+  assert.equal(savedRow.marks.row.value, "8:20");
+  await assert.rejects(saveAssessment(client, athlete, 1, { ...single, testKey: "row", marks }), { status: 409 });
   const [group] = await readAssessments(client, athlete);
-  const first = { id: group.current.id, revision: 1, status: "submitted", marks };
+  assert.deepEqual(group.current.marks, savedRow.marks);
+  const first = { id: group.current.id, revision: savedRow.revision, status: "submitted", marks };
   await assert.rejects(saveAssessment(client, athlete, 1, { ...first, marks: draft.marks }), { status: 400 });
   await saveAssessment(client, athlete, 1, first);
-  await assert.rejects(saveAssessment(client, other, 1, { ...first, revision: 2, status: "approved" }), { status: 404 });
-  await saveAssessment(client, coach, 1, { ...first, revision: 2, status: "returned", feedback: "Revisar remo" });
-  await saveAssessment(client, athlete, 1, { ...first, revision: 3 });
-  await saveAssessment(client, coach, 1, { ...first, revision: 4, status: "approved" });
+  await assert.rejects(saveAssessment(client, other, 1, { ...first, revision: 3, status: "approved" }), { status: 404 });
+  await saveAssessment(client, coach, 1, { ...first, revision: 3, status: "returned", feedback: "Revisar remo" });
+  await saveAssessment(client, athlete, 1, { ...first, revision: 4 });
+  await saveAssessment(client, coach, 1, { ...first, revision: 5, status: "approved" });
+  console.log("Evaluación HYROX: guardado individual, validación y conservación de marcas OK.");
   await assert.rejects(publish(client, other, { ...workout, coachId: coach.id }), { status: 403 });
   await assert.rejects(publish(client, coach, { ...workout, percentages: { 9999: 70 } }), { status: 409 });
   await publish(client, coach, workout);
@@ -163,11 +181,26 @@ async function test(client) {
   assert.equal(next.items[0].previous.time, "01:58");
   assert.equal(next.items[0].previous.reps, 15);
   assert.equal(next.items[1].previous, null);
+  const custom = await program("HYROX", 1, "2020-01-03");
+  const plan = hyrox.plan({ mode: "pace", low: 8, phase: "4 series", rest: "60 s" }, "HYROX");
+  await client.query("update class_program_items set block_name = 'Intervalos', sport_plan = $2 where class_program_id = $1 and sort_order = 1", [custom.programId, plan]);
+  await client.query("update class_program_items set block_name = 'Extra', sport_plan = $2 where class_program_id = $1 and sort_order = 2", [custom.programId, { optional: true }]);
+  await publish(client, coach, { ...custom, percentages: {} });
+  const [planned] = await readSessions(client, athlete);
+  assert.equal(planned.items[0].block, "Intervalos");
+  assert.equal(planned.items[0].target.value, "1:53 / 500 m");
+  assert.deepEqual(planned.items[0].sportPlan, plan);
+  await saveSession(client, athlete, planned.id, { status: "submitted", revision: 0, items: [
+    { id: planned.items[0].id, skipped: false, time: "1:53" },
+    { id: planned.items[1].id, skipped: false }
+  ] });
+  assert.equal((await readSessions(client, athlete))[0].items[1].skipped, true);
+  console.log("Bloques, fases, ritmo objetivo y ejercicio opcional OK.");
   await classify(client, people.get("51"), "Normal");
   await assert.rejects(requireMembership(client, athlete, valid), { status: 403 });
   assert.equal((await readSessions(client, athlete)).length, 0);
   await classify(client, people.get("51"), "HYROX");
-  assert.equal((await readSessions(client, athlete)).length, 2);
+  assert.equal((await readSessions(client, athlete)).length, 3);
   await requireMembership(client, athlete, valid);
   const person = { id: "53", name: "Entrenador A" };
   const own = await classify(client, person, "HYROX");
@@ -208,7 +241,7 @@ async function test(client) {
   assert.deepEqual(restored.rows[0], { role: "atleta", is_active: false });
   assert.deepEqual((await client.query("select user_id from app_sessions")).rows, [{ user_id: String(admin.id) }]);
   await client.query("update app_users set is_active = true where id = $1", [athlete.id]);
-  assert.equal((await readSessions(client, athlete)).length, 2);
+  assert.equal((await readSessions(client, athlete)).length, 3);
   await client.query("update app_users set role = 'administrador', is_active = false where id = $1", [coach.id]);
   await assert.rejects(restoreAthlete(client, admin, coach.id), { status: 409 });
   console.log("Recuperación: perfil, sesiones, historial y protección de entrenadores OK.");

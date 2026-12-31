@@ -4,6 +4,7 @@ const { createAppUser } = require("./auth");
 const { directory, directoryWithStatus, requireMembership } = require("./sports-membership");
 const { fetchWodBusterAthletes } = require("./wodbuster");
 const { readAssessments, saveAssessment, references } = require("./hyrox-assessments");
+const hyrox = require("../hyrox");
 
 function sportsOnly(user) {
   return ["atleta", "entrenador"].includes(user?.role);
@@ -130,7 +131,7 @@ async function publish(client, user, body) {
     for update`, [programId, sport]);
   check(program.rowCount, "La clase ya fue asignada o no corresponde a esta disciplina.", 409);
   const { rows: items } = await client.query(`
-    select i.id, x.name from class_program_items i join programming_exercises x on x.id = i.exercise_id
+    select i.id, x.name, i.sport_plan from class_program_items i join programming_exercises x on x.id = i.exercise_id
     where i.class_program_id = $1 order by i.sort_order`, [programId]);
   check(items.length, "La clase no tiene ejercicios.", 409);
   const percentages = body.percentages || {};
@@ -138,9 +139,13 @@ async function publish(client, user, body) {
     Object.keys(percentages).every(key => items.some(item => String(item.id) === key)),
     "Los ejercicios cambiaron. Vuelve a elegir la clase.", 409);
   const targets = sport === "HYROX" ? await references(client, athletes, items.map(item => {
+    const test = hyrox.referenceFor(item.name);
+    if (item.sport_plan?.mode) {
+      check(test && (item.sport_plan.mode !== "pace" || test.divisor), "Marca incompatible con el ejercicio.");
+      return { reference: test.key, plan: item.sport_plan };
+    }
     const percent = percentages[item.id];
     if (percent == null || percent === "") return {};
-    const test = require("../hyrox").referenceFor(item.name);
     check(test && Number(percent) > 0 && Number(percent) <= 100, "Porcentaje no válido para el ejercicio.");
     return { reference: test.key, percent };
   })) : {};
@@ -162,6 +167,7 @@ async function readSessions(db, user) {
       e.sport_revision as revision, e.review_note as feedback, e.general_notes as notes,
       coalesce(json_agg(json_build_object(
         'id', i.id, 'exerciseId', i.exercise_id, 'name', x.name, 'plan', i.prescription,
+        'block', i.block_name, 'sportPlan', i.sport_plan,
         'target', e.hyrox_targets -> i.sort_order::text,
       'weightPlan', i.weight_text, 'repsPlan', i.repetition_text, 'hint', concat_ws(' · ', nullif(i.condition_notes,''), nullif(i.coach_notes,'')),
         'weight', r.result_weight_text, 'time', r.result_time_text, 'reps', r.repetitions,
@@ -220,14 +226,15 @@ async function saveSession(client, user, enrollmentId, body) {
   check(["draft", "returned"].includes(row.sport_status), "El registro ya fue enviado.", 409);
   check(["draft", "submitted"].includes(body.status), "Estado inválido.");
   const { rows: items } = await client.query(`
-    select i.id, i.sort_order, x.name from class_program_items i join programming_exercises x on x.id = i.exercise_id
+    select i.id, i.sort_order, x.name, i.sport_plan from class_program_items i join programming_exercises x on x.id = i.exercise_id
     where i.class_program_id = $1`, [row.class_program_id]);
   check(Array.isArray(body.items) && body.items.length === items.length && items.length, "Revisa los ejercicios de la sesión.");
   const byId = new Map(body.items.map((item) => [id(item?.id), item]));
   for (const exercise of items) {
     const item = byId.get(Number(exercise.id));
     check(item && typeof item.skipped === "boolean", "Ejercicio inválido.");
-    const skipped = item.skipped;
+    const skipped = item.skipped || (body.status === "submitted" && exercise.sport_plan?.optional === true &&
+      !item.weight && !item.time && (item.reps == null || item.reps === "") && !item.notes);
     const weight = skipped ? "" : field(item.weight, 40);
     const time = skipped ? "" : field(item.time, 40);
     const reps = skipped || item.reps == null || item.reps === "" ? null : Number(item.reps);
@@ -317,7 +324,8 @@ function sportsRouter() {
     data.canSwitch = !isAdmin && data.roster.some(a => a.isSelf);
     data.classes = (await query(`
       select p.id, p.title, p.sport, p.class_date::text as date,
-        json_agg(json_build_object('id', i.id, 'name', x.name, 'plan', i.prescription)
+        json_agg(json_build_object('id', i.id, 'name', x.name, 'plan', i.prescription,
+          'block', i.block_name, 'sportPlan', i.sport_plan, 'hint', i.condition_notes)
           order by i.sort_order) as items
       from class_programs p join class_program_items i on i.class_program_id = p.id
       join programming_exercises x on x.id = i.exercise_id

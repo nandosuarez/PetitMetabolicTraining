@@ -200,7 +200,7 @@
               <span class="sidebar-toggle-text">Menu</span>
             </button>
             <div>
-              <p class="eyebrow">Control administrativo</p>
+              <p class="eyebrow" data-hide-programmer>Control administrativo</p>
               <h2 id="view-title">Panel gerencial</h2>
             </div>
           </div>
@@ -2329,6 +2329,7 @@
                   class="client-menu-button"
                   type="button"
                   data-programming-panel="atletas"
+                  data-hide-programmer
                 >
                   Atletas
                 </button>
@@ -2343,6 +2344,7 @@
                   class="client-menu-button"
                   type="button"
                   data-programming-panel="metodos"
+                  data-hide-programmer
                 >
                   Métodos
                 </button>
@@ -2462,10 +2464,42 @@
                         <input
                           id="program-item-block"
                           name="blockName"
+                          list="program-blocks"
+                          maxlength="100"
                           type="text"
                           placeholder="Calentamiento, bloque principal, finisher..."
                         />
+                        <datalist id="program-blocks">
+                          <option value="Calentamiento"></option>
+                          <option value="Fuerza A"></option>
+                          <option value="Fuerza B"></option>
+                          <option value="Acondicionamiento"></option>
+                          <option value="Accesorio"></option>
+                          <option value="Enfriamiento"></option>
+                        </datalist>
                       </label>
+
+                      <div id="sport-line-fields" class="form-grid span-2" hidden>
+                        <label>Fase o formato
+                          <input id="sport-phase" maxlength="100" placeholder="Ej. A1 · 3 superseries, EMOM 6 min" />
+                        </label>
+                        <label>Descanso
+                          <input id="sport-rest" maxlength="120" placeholder="Ej. 20 s entre ejercicios, 2 min entre rondas" />
+                        </label>
+                        <label class="sport-optional"><input id="sport-optional" type="checkbox" /> Ejercicio opcional</label>
+                        <label id="sport-goal-field">Objetivo HYROX
+                          <select id="sport-goal">
+                            <option value="">Manual o sin objetivo</option>
+                            <option value="pace">Ritmo de 5K / 2K ± segundos</option>
+                            <option value="percent">Porcentaje de la marca personal</option>
+                          </select>
+                        </label>
+                        <div id="sport-goal-values" class="form-grid span-2" hidden>
+                          <label id="sport-low-label">Valor<input id="sport-low" type="number" step="any" /></label>
+                          <label>Hasta (opcional)<input id="sport-high" type="number" step="any" /></label>
+                          <small class="span-2" id="sport-goal-help"></small>
+                        </div>
+                      </div>
 
                       <label class="search-field">
                         Ejercicio
@@ -2679,7 +2713,7 @@
               </div>
             </section>
 
-            <section class="panel">
+            <section class="panel" data-hide-programmer>
               <div class="panel-head">
                 <div>
                   <p class="section-kicker">Seguimiento</p>
@@ -4125,6 +4159,7 @@
                     <option value="administrador">Administrador</option>
                     <option value="asistente_operativo">Asistente operativo</option>
                     <option value="contador">Contador</option>
+                    <option value="programador">Programador</option>
                   </select>
                 </label>
 
@@ -4443,6 +4478,7 @@
         </div>
       </form>
     </dialog>
+    <script src="./hyrox.js"></script>
     <script src="./app.js"></script>
     <script src="./app.overrides.js"></script>
     <script src="./app.orders.js"></script>

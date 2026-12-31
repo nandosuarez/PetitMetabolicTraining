@@ -223,12 +223,13 @@ function management() {
   groupSelect.onchange = showAthletes;
   form.programId.onchange = () => {
     const selected = data.classes.find(c => String(c.id) === form.programId.value);
-    el("exercises").innerHTML = (selected?.items || []).map(item => {
+    el("exercises").innerHTML = (selected?.items || []).map((item, index, items) => {
       const test = selected.sport === "HYROX" && hyrox.referenceFor(item.name);
-      return `<div class="exercise">
-        <strong>${safe(item.name)}</strong>
+      return `${blockTitle(item, items[index - 1])}<div class="exercise">
         <span>${safe(item.plan)}</span>
-        ${test ? `<label>% de ${test.divisor ? "velocidad" : test.unit === "kg" ? "carga" : "potencia"} · ${safe(test.title)}
+        ${lineInstructions(item)}
+        ${item.sportPlan?.mode ? `<p class="previous">${safe(hyrox.goal(test, item.sportPlan))}</p>` :
+        test && !item.sportPlan?.phase ? `<label>% de ${test.divisor ? "velocidad" : test.unit === "kg" ? "carga" : "potencia"} · ${safe(test.title)}
           <input type="number" min="0.1" max="100" step="0.1" data-percent="${safe(item.id)}" placeholder="Opcional"></label>` : ""}
       </div>`;
     }).join("");
@@ -258,12 +259,25 @@ function mark(item) {
   return [item.weight && item.weight + " kg", item.time, item.reps != null && item.reps + " rep."].filter(Boolean).join(" · ") || "Sin marca";
 }
 
+function blockTitle(item, previous) {
+  return item.block && item.block !== "Workout" && item.block !== previous?.block
+    ? `<h2 class="block-title">${safe(item.block)}</h2>` : "";
+}
+
+function lineInstructions(item) {
+  const plan = item.sportPlan || {};
+  const text = [plan.phase, plan.optional ? "Opcional" : "", plan.rest ? "Descanso: " + plan.rest : "", item.hint]
+    .filter(Boolean).join(" · ");
+  return text ? `<p>${safe(text)}</p>` : "";
+}
+
 function exercise(item, editable) {
   const previous = item.previous ? `<p class="previous">Última marca · ${day(item.previous.date)}: ${safe(mark(item.previous))}</p>` : "";
   return `<section class="exercise" data-item="${item.id}">
     <h3>${safe(item.name)}</h3>
-    ${item.target ? `<p class="feedback"><strong>Tu objetivo: ${safe(item.target.value)}</strong> · ${safe(item.target.percent)} % de ${safe(item.target.title)}</p>` : ""}
-    <p>${safe([item.plan, item.repsPlan, item.weightPlan, item.hint].filter(Boolean).join(" · "))}</p>
+    ${item.target ? `<p class="feedback"><strong>Tu objetivo: ${safe(item.target.value)}</strong> · ${safe(item.target.label || item.target.percent + " % de " + item.target.title)}</p>` : ""}
+    <p>${safe(item.plan || [item.repsPlan, item.weightPlan].filter(Boolean).join(" · "))}</p>
+    ${lineInstructions(item)}
     ${previous}
     ${editable ? `<label class="check"><input type="checkbox" name="skipped" ${item.skipped ? "checked" : ""}>No realizado</label>
       <div class="fields results">
@@ -301,7 +315,7 @@ function renderSessions() {
       </summary><form data-session="${s.id}">
       ${s.instructions ? `<p>${safe(s.instructions)}</p>` : ""}
       ${s.feedback ? `<p class="feedback">Entrenador: ${safe(s.feedback)}</p>` : ""}
-      ${s.items.map((i) => exercise(i, editable)).join("")}
+      ${s.items.map((i, index) => blockTitle(i, s.items[index - 1]) + exercise(i, editable)).join("")}
       ${editable ? `<label>Notas de la sesión<textarea name="general" maxlength="1000">${safe(s.notes)}</textarea></label>
         <div class="actions"><button class="ghost-button" value="draft">Guardar borrador</button>
         <button class="primary-button" value="submitted">Enviar al entrenador</button></div>` : `<p>${safe(s.notes)}</p>`}
@@ -340,6 +354,25 @@ function assessmentMark(test, entry) {
   return safe(value + (entry.load ? " · " + entry.load + " kg" : ""));
 }
 
+function assessmentProgress(marks) {
+  return hyrox.tests.filter(t => marks[t.key]?.value && (!t.load || marks[t.key].load)).length;
+}
+
+function assessmentTest(test, index, marks) {
+  const entry = marks[test.key];
+  return `<details class="exercise assessment-test" name="hyrox-tests" data-test="${test.key}">
+    <summary>${index + 1}. ${test.title}<small>${assessmentMark(test, entry)}</small></summary>
+    <div class="fields">
+      <label>${test.label}<input name="value" inputmode="${test.divisor ? "text" : "decimal"}" maxlength="12"
+        placeholder="${test.divisor ? "mm:ss o hh:mm:ss" : "0"}" value="${safe(entry?.value)}"></label>
+      ${test.load ? `<label>${test.load}<input name="load" inputmode="decimal" maxlength="12" value="${safe(entry?.load)}"></label>` : ""}
+    </div>
+    <p class="previous" aria-live="polite">${hyrox.pace(test, entry?.value)}</p>
+    <button type="submit" class="primary-button" value="draft">Guardar prueba</button>
+    <p class="test-feedback" role="status"></p>
+  </details>`;
+}
+
 function renderAssessments() {
   const root = el("assessments");
   const athlete = data.user.role === "atleta";
@@ -353,27 +386,23 @@ function renderAssessments() {
     const review = !athlete && current?.status === "submitted";
     const title = history.length ? "Evaluación HYROX" : "Evaluación inicial HYROX";
     const marks = current?.marks || {};
-    const done = hyrox.tests.filter(t => marks[t.key]?.value && (!t.load || marks[t.key].load)).length;
-    const state = current ? labels[current.status] + " · " + done + "/11" : history.length ? "Aprobada" : "Pendiente";
+    const done = assessmentProgress(marks);
+    const state = current ? labels[current.status] + " · " + done + "/11" : history.length ? "Aprobada" : "Pendiente · 0/11";
     const form = current || athlete ? `<form data-assessment="${group.athleteId}">
       ${current?.feedback ? `<p class="feedback">Entrenador: ${safe(current.feedback)}</p>` : ""}
-      ${hyrox.tests.map((t,i) => `<section class="exercise" data-test="${t.key}">
-        <h3>${i + 1}. ${t.title}</h3>
-        ${editable ? `<div class="fields">
-          <label>${t.label}<input name="value" inputmode="${t.divisor ? "text" : "decimal"}" maxlength="12"
-            placeholder="${t.divisor ? "mm:ss o hh:mm:ss" : "0"}" value="${safe(marks[t.key]?.value)}"></label>
-          ${t.load ? `<label>${t.load}<input name="load" inputmode="decimal" maxlength="12" value="${safe(marks[t.key]?.load)}"></label>` : ""}
-        </div><p class="previous" aria-live="polite">${hyrox.pace(t, marks[t.key]?.value)}</p>` :
-          `<p>${assessmentMark(t, marks[t.key])}</p>`}
-      </section>`).join("")}
-      ${editable ? `<div class="actions"><button class="ghost-button" value="draft">Guardar borrador</button>
-        <button class="primary-button" value="submitted">Enviar evaluación</button></div>` : ""}
+      ${editable ? `<p>Abre una prueba y guarda tu marca. Puedes continuar otro día.</p>
+        <strong class="progress" aria-live="polite">${done} de 11 pruebas guardadas</strong>
+        ${hyrox.tests.map((t,i) => assessmentTest(t, i, marks)).join("")}
+        <button class="primary-button" value="submitted" ${done < hyrox.tests.length ? "disabled" : ""}>Enviar evaluación</button>` :
+        hyrox.tests.map((t,i) => `<section class="exercise" data-test="${t.key}">
+          <h3>${i + 1}. ${t.title}</h3><p>${assessmentMark(t, marks[t.key])}</p>
+        </section>`).join("")}
       ${review ? `<label>Comentario<textarea name="feedback" maxlength="1000"></textarea></label>
         <div class="actions"><button class="primary-button" value="approved">Aprobar evaluación</button>
         <button class="ghost-button" value="returned">Pedir corrección</button></div>` : ""}
     </form>` : "";
     return `<details ${blocked || review ? "open" : ""}><summary>${title} · ${safe(group.athlete)}
-      <small>${state}</small></summary>
+      <small class="assessment-state">${state}</small></summary>
       ${!history.length ? "<p>Completa las 11 pruebas y envíalas a revisión. La aprobación habilita tus entrenamientos HYROX.</p>" : ""}
       ${history.map((record, i) => `<details><summary>${i === history.length - 1 ? "Marca inicial" : i === 0 ? "Última marca" : "Evaluación"}
         · ${new Date(record.approvedAt).toLocaleDateString("es-CO", {timeZone:"America/Bogota"})}</summary>
@@ -389,20 +418,64 @@ function renderAssessments() {
     for (const section of form.querySelectorAll("[data-test]")) {
       const test = hyrox.tests.find(t => t.key === section.dataset.test);
       const input = section.querySelector("input[name=value]");
-      if (input && test.divisor) input.oninput = () => {
-        section.querySelector(".previous").textContent = hyrox.pace(test, input.value);
+      if (!input) continue;
+      section.oninput = () => {
+        if (test.divisor) section.querySelector(".previous").textContent = hyrox.pace(test, input.value);
+        section.querySelector(".test-feedback").textContent = "Cambios sin guardar";
+        section.dataset.dirty = "true";
+        form.querySelector('[value="submitted"]').disabled = true;
+      };
+      section.onkeydown = event => {
+        if (event.key !== "Enter" || event.target.tagName !== "INPUT") return;
+        event.preventDefault();
+        section.querySelector("button").click();
       };
     }
     form.onsubmit = event => {
       const body = { id: group.current?.id, revision: group.current?.revision || 0, status: event.submitter.value };
-      if (athlete) {
-        body.marks = Object.fromEntries([...form.querySelectorAll("[data-test]")].map(section => [
-          section.dataset.test, { value: section.querySelector("input[name=value]").value,
-            load: section.querySelector("input[name=load]")?.value },
-        ]));
-      } else body.feedback = form.elements.namedItem("feedback").value;
+      if (athlete && body.status === "draft") {
+        event.preventDefault();
+        return saveTest(form, group, event.submitter.closest("[data-test]"), body);
+      }
+      if (athlete) body.marks = group.current?.marks;
+      else body.feedback = form.elements.namedItem("feedback").value;
       submit(event, "sports/assessments/" + group.athleteId, "PUT", body, "Evaluación guardada.");
     };
+  }
+}
+
+async function saveTest(form, group, section, body) {
+  if (busy) return;
+  const key = section.dataset.test;
+  const test = hyrox.tests.find(t => t.key === key);
+  const feedback = section.querySelector(".test-feedback");
+  body.testKey = key;
+  body.marks = { [key]: { value: section.querySelector("[name=value]").value,
+    load: section.querySelector("[name=load]")?.value } };
+  busy = true;
+  form.inert = true;
+  feedback.textContent = "Guardando...";
+  try {
+    group.current = await request("sports/assessments/" + group.athleteId, "PUT", body);
+    const marks = group.current.marks;
+    const done = assessmentProgress(marks);
+    delete section.dataset.dirty;
+    section.querySelector("small").innerHTML = assessmentMark(test, marks[key]);
+    feedback.textContent = "Prueba guardada.";
+    form.querySelector(".progress").textContent = done + " de 11 pruebas guardadas";
+    form.closest("details").querySelector(".assessment-state")?.replaceChildren("Borrador · " + done + "/11");
+    form.querySelector('[value="submitted"]').disabled = done < hyrox.tests.length || !!form.querySelector("[data-dirty]");
+  } catch (err) {
+    feedback.textContent = err.message;
+    if ([403, 503].includes(err.status)) {
+      el("sessions").replaceChildren();
+      el("assessments").replaceChildren();
+      data = null;
+      message(err.message, true);
+    }
+  } finally {
+    busy = false;
+    form.inert = false;
   }
 }
 

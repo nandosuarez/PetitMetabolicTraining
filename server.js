@@ -2,6 +2,7 @@ require("dotenv").config();
 
 const express = require("express");
 const { sportsRouter, sportsOnly } = require("./server/sports");
+const hyroxPlan = require("./hyrox");
 const path = require("path");
 const officeCrypto = require("officecrypto-tool");
 const XLSX = require("xlsx");
@@ -180,6 +181,9 @@ app.use("/api", asyncHandler(async (req, res, next) => {
     });
   }
 
+  if (user.role === "programador" && !programmerAccess(req.method, req.path)) {
+    return res.status(403).json({ error: "Este perfil solo tiene acceso a clases y biblioteca de ejercicios." });
+  }
   if (sportsOnly(user) && req.path !== "/auth/change-password" && !req.path.startsWith("/sports/")) {
     return res.status(403).json({ error: "Este perfil solo tiene acceso al portal deportivo." });
   }
@@ -348,7 +352,7 @@ app.post(
     validateUserActivityPayload(payload);
 
     const assignedUser = await getUserById(payload.assignedToUserId);
-    if (!assignedUser || !assignedUser.isActive) {
+    if (!assignedUser || !assignedUser.isActive || assignedUser.role === "programador") {
       return res.status(400).json({
         error: "Selecciona un usuario activo para asignar la actividad.",
       });
@@ -889,6 +893,14 @@ app.patch(
   })
 );
 
+app.get("/api/programming/bootstrap", requireProgramEditor, asyncHandler(async (_req, res) => {
+  const [programmingMethods, programmingExercises, classPrograms] = await Promise.all([
+    listProgrammingMethods(), listProgrammingExercises(), listClassPrograms({ editorOnly: true }),
+  ]);
+  res.set("Cache-Control", "no-store");
+  res.json({ programmingMethods, programmingExercises, classPrograms });
+}));
+
 app.post(
   "/api/programming/athletes",
   requireProgrammingAccess,
@@ -1019,7 +1031,7 @@ app.patch(
 
 app.post(
   "/api/programming/exercises",
-  requireProgrammingAccess,
+  requireProgramEditor,
   asyncHandler(async (req, res) => {
     const payload = normalizeProgrammingExercisePayload(req.body);
     validateProgrammingExercisePayload(payload);
@@ -1058,7 +1070,7 @@ app.post(
 
 app.put(
   "/api/programming/exercises/:id",
-  requireProgrammingAccess,
+  requireProgramEditor,
   asyncHandler(async (req, res) => {
     const exerciseId = Number(req.params.id);
     const payload = normalizeProgrammingExercisePayload(req.body);
@@ -1109,7 +1121,7 @@ app.put(
 
 app.patch(
   "/api/programming/exercises/:id/active",
-  requireProgrammingAccess,
+  requireProgramEditor,
   asyncHandler(async (req, res) => {
     const exerciseId = Number(req.params.id);
     const isActive = Boolean(req.body.isActive);
@@ -1140,7 +1152,7 @@ app.patch(
 
 app.post(
   "/api/programming/programs",
-  requireProgrammingAccess,
+  requireProgramEditor,
   asyncHandler(async (req, res) => {
     const payload = normalizeClassProgramPayload(req.body);
     validateClassProgramPayload(payload);
@@ -1195,14 +1207,14 @@ app.post(
       }
     });
 
-    const program = await readClassProgramById(programId);
+    const program = await readClassProgramById(programId, req.authUser);
     res.status(201).json(program);
   })
 );
 
 app.put(
   "/api/programming/programs/:id",
-  requireProgrammingAccess,
+  requireProgramEditor,
   asyncHandler(async (req, res) => {
     const programId = Number(req.params.id);
     const payload = normalizeClassProgramPayload(req.body);
@@ -1272,14 +1284,14 @@ app.put(
       return res.status(404).json({ error: "Programación no encontrada." });
     }
 
-    const program = await readClassProgramById(programId);
+    const program = await readClassProgramById(programId, req.authUser);
     res.json(program);
   })
 );
 
 app.patch(
   "/api/programming/programs/:id/active",
-  requireProgrammingAccess,
+  requireProgramEditor,
   asyncHandler(async (req, res) => {
     const programId = Number(req.params.id);
     const isActive = Boolean(req.body.isActive);
@@ -1296,16 +1308,17 @@ app.patch(
           updated_by_user_id = $3,
           updated_at = now()
         where id = $1
+          and ($4 or coach_id is null)
         returning id
       `,
-      [programId, isActive, Number(req.authUser?.id || 0)]
+      [programId, isActive, Number(req.authUser?.id || 0), req.authUser.role === "administrador"]
     );
 
     if (!result.rows.length) {
       return res.status(404).json({ error: "Programación no encontrada." });
     }
 
-    const program = await readClassProgramById(programId);
+    const program = await readClassProgramById(programId, req.authUser);
     res.json(program);
   })
 );
@@ -6066,10 +6079,11 @@ function normalizeProgrammingExercisePayload(body) {
 
 function normalizeClassProgramPayload(body) {
   const rawItems = Array.isArray(body.items) ? body.items : [];
+  const sport = String(body.sport || "").trim() || null;
 
   return {
     classDate: String(body.classDate || "").trim(),
-    sport: String(body.sport || "").trim() || null,
+    sport,
     title: String(body.title || "").trim(),
     classGroup: String(body.classGroup || "").trim(),
     focusArea: String(body.focusArea || "").trim(),
@@ -6079,6 +6093,7 @@ function normalizeClassProgramPayload(body) {
     generalNotes: String(body.generalNotes || "").trim(),
     items: rawItems.map((item, index) => ({
       sortOrder: index + 1,
+      sportPlan: normalizeSportPlan(item?.sportPlan, sport),
       blockName: String(item?.blockName || "").trim(),
       exerciseId: Number(item?.exerciseId || 0),
       methodId: item?.methodId ? Number(item.methodId) : null,
@@ -6089,6 +6104,11 @@ function normalizeClassProgramPayload(body) {
       coachNotes: String(item?.coachNotes || "").trim(),
     })),
   };
+}
+
+function normalizeSportPlan(raw, sport) {
+  try { return hyroxPlan.plan(raw, sport); }
+  catch (error) { throw httpError(400, error.message); }
 }
 
 function normalizeProgrammingEnrollmentPayload(body) {
@@ -7546,6 +7566,7 @@ async function listClassPrograms(options = {}) {
     `
       select
         cp.*,
+        exists (select 1 from class_program_enrollments e where e.class_program_id = cp.id) as has_enrollments,
         pm.name as method_name,
         coalesce(nullif(created_by_user.full_name, ''), created_by_user.username) as created_by_name,
         coalesce(nullif(updated_by_user.full_name, ''), updated_by_user.username) as updated_by_name
@@ -7589,7 +7610,7 @@ async function listClassPrograms(options = {}) {
       `,
       [programIds]
     ),
-    query(
+    options.editorOnly ? { rows: [] } : query(
       `
         select
           cpe.*,
@@ -7658,17 +7679,23 @@ async function listClassPrograms(options = {}) {
     enrollmentsByProgramId.set(currentProgramId, currentEnrollments);
   });
 
-  return programResult.rows.map((row) =>
-    mapClassProgramRow(
+  return programResult.rows.map((row) => {
+    const program = mapClassProgramRow(
       row,
       itemsByProgramId.get(Number(row.id)) || [],
       enrollmentsByProgramId.get(Number(row.id)) || []
-    )
-  );
+    );
+    if (options.editorOnly) {
+      for (const key of ["createdByName", "updatedByName", "createdByUserId", "updatedByUserId", "enrollments"]) {
+        delete program[key];
+      }
+    }
+    return program;
+  });
 }
 
-async function readClassProgramById(programId) {
-  const programs = await listClassPrograms({ programId });
+async function readClassProgramById(programId, user) {
+  const programs = await listClassPrograms({ programId, editorOnly: user?.role === "programador" });
 
   if (!programs.length) {
     throw httpError(404, "Programación no encontrada.");
@@ -7699,9 +7726,10 @@ async function replaceClassProgramItems(client, programId, items) {
           repetition_text,
           weight_text,
           condition_notes,
-          coach_notes
+          coach_notes,
+          sport_plan
         )
-        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
       `,
       [
         programId,
@@ -7714,6 +7742,7 @@ async function replaceClassProgramItems(client, programId, items) {
         item.weightText || "",
         item.conditionNotes,
         item.coachNotes,
+        item.sportPlan,
       ]
     );
   }
@@ -7902,7 +7931,7 @@ async function assertProgrammingReferencesExist(payload) {
 
   const exerciseResult = await query(
     `
-      select id
+      select id, name
       from programming_exercises
       where id = any($1::bigint[])
     `,
@@ -7914,6 +7943,12 @@ async function assertProgrammingReferencesExist(payload) {
       400,
       "Uno de los ejercicios seleccionados ya no está disponible."
     );
+  }
+  const names = new Map(exerciseResult.rows.map(row => [Number(row.id), row.name]));
+  for (const item of payload.items) {
+    if (!item.sportPlan?.mode) continue;
+    try { hyroxPlan.goal(hyroxPlan.referenceFor(names.get(item.exerciseId)), item.sportPlan); }
+    catch (error) { throw httpError(400, error.message); }
   }
 }
 
@@ -8041,6 +8076,7 @@ function mapClassProgramItemRow(row) {
     classProgramId: Number(row.class_program_id),
     sortOrder: Number(row.sort_order || 0),
     blockName: row.block_name,
+    sportPlan: row.sport_plan || {},
     exerciseId: Number(row.exercise_id),
     exerciseName: row.exercise_name,
     exerciseFamily: row.exercise_family,
@@ -8103,6 +8139,7 @@ function mapClassProgramRow(row, items = [], enrollments = []) {
     classDate: normalizeDateOnly(row.class_date),
     sport: row.sport || "",
     published: row.coach_id != null,
+    hasEnrollments: Boolean(row.has_enrollments),
     title: row.title,
     classGroup: row.class_group || "",
     focusArea: row.focus_area || "",
@@ -10278,6 +10315,18 @@ function requireOperationalWriteAccess(req, res, next) {
   next();
 }
 
+function programmerAccess(method, path) {
+  if (method === "GET") return path === "/programming/bootstrap";
+  if (method === "POST") return ["/auth/change-password", "/programming/programs", "/programming/exercises"].includes(path);
+  if (method === "PUT") return /^\/programming\/(programs|exercises)\/\d+$/.test(path);
+  return method === "PATCH" && /^\/programming\/(programs|exercises)\/\d+\/active$/.test(path);
+}
+
+function requireProgramEditor(req, res, next) {
+  if (req.authUser?.role === "programador") return next();
+  return requireProgrammingAccess(req, res, next);
+}
+
 function requireProgrammingAccess(req, res, next) {
   if (req.authUser?.role !== "administrador") {
     return res.status(403).json({
@@ -10373,11 +10422,13 @@ async function start() {
   });
 }
 
-start().catch((error) => {
+if (require.main === module) start().catch((error) => {
   console.error("No se pudo iniciar el servidor.");
   console.error(error.message);
   process.exit(1);
 });
+
+module.exports = app;
 
 async function ensureClientRoleColumns() {
   await query(`

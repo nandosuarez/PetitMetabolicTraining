@@ -688,6 +688,12 @@ button {
   display: block;
 }
 
+#sport-line-fields[hidden], #sport-line-fields [hidden] { display: none; }
+#sport-line-fields { padding: 12px; border-radius: 14px; background: #edf3e5; }
+#sport-line-fields .sport-optional { display: flex; align-items: center; gap: 8px; }
+#sport-optional { width: 18px; height: 18px; }
+.program-block-title { display: block; padding: 6px 0; font-size: 1rem; }
+
 .box-panel {
   display: none;
 }

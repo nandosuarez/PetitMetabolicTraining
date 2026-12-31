@@ -41,17 +41,27 @@ async function saveAssessment(client, user, athleteId, body) {
   if (user.role === "atleta") {
     check(!current || current.status !== "submitted", "La evaluación ya está en revisión.", 409);
     check(["draft", "submitted"].includes(body.status), "Estado inválido.");
+    const single = body.testKey !== undefined;
+    const test = single && hyrox.tests.find(t => t.key === body.testKey);
+    if (single) check(test && body.status === "draft", "Selecciona una prueba válida para guardar.");
     let marks;
-    try { marks = hyrox.validate(body.marks, body.status === "submitted"); }
+    try {
+      marks = hyrox.validate(single ? { [test.key]: body.marks?.[test.key] } : body.marks, body.status === "submitted");
+    }
     catch (err) { check(false, err.message); }
+    if (single) {
+      check(marks[test.key]?.value && (!test.load || marks[test.key].load), "Completa los datos de " + test.title + ".");
+      marks = { ...current?.marks, ...marks };
+    }
+    let result;
     if (!current) {
-      await client.query("insert into hyrox_assessments (athlete_id, marks, status) values ($1,$2,$3)",
+      result = await client.query("insert into hyrox_assessments (athlete_id, marks, status) values ($1,$2,$3) returning id, revision",
         [athleteId, marks, body.status]);
     } else {
-      await client.query(`update hyrox_assessments set marks = $2, status = $3,
-        revision = revision + 1, updated_at = now() where id = $1`, [current.id, marks, body.status]);
+      result = await client.query(`update hyrox_assessments set marks = $2, status = $3,
+        revision = revision + 1, updated_at = now() where id = $1 returning id, revision`, [current.id, marks, body.status]);
     }
-    return;
+    return { ...result.rows[0], marks, status: body.status, feedback: current?.review_note || "" };
   }
   check(current?.status === "submitted" && ["approved", "returned"].includes(body.status),
     "No hay una evaluación pendiente de revisión.", 409);
@@ -71,8 +81,15 @@ async function references(client, athletes, items) {
   for (const row of rows) {
     const targets = {};
     for (const [index, item] of items.entries()) {
-      if (!item.reference && !item.percent) continue;
+      if (!item.reference && !item.percent && !item.plan) continue;
       const test = hyrox.tests.find(t => t.key === item.reference);
+      if (item.plan) {
+        try {
+          targets[index + 1] = { assessmentId: row.id, title: test.title,
+            label: hyrox.goal(test, item.plan), value: hyrox.goal(test, item.plan, row.marks[test.key].value) };
+        } catch (err) { check(false, err.message); }
+        continue;
+      }
       const percent = Number(item.percent);
       check(test && Number.isFinite(percent) && percent > 0 && percent <= 100, "Selecciona una prueba y un porcentaje entre 1 y 100.");
       targets[index + 1] = {

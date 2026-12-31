@@ -7,7 +7,7 @@ const SESSION_TTL_DAYS = 10;
 const PASSWORD_ITERATIONS = 210000;
 const PASSWORD_KEY_LENGTH = 32;
 const PASSWORD_DIGEST = "sha256";
-const USER_ROLES = ["administrador", "asistente_operativo", "contador", "atleta", "entrenador"];
+const USER_ROLES = ["administrador", "asistente_operativo", "contador", "atleta", "entrenador", "programador"];
 
 function normalizeUsername(username) {
   return String(username || "").trim().toLowerCase();
@@ -467,6 +467,7 @@ function roleLabel(role) {
     contador: "Contador",
     atleta: "Atleta",
     entrenador: "Entrenador",
+    programador: "Programador",
   }[normalizeRole(role)] || "Sin perfil";
 }
 

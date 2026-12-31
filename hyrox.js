@@ -59,6 +59,35 @@ const hyrox = (() => {
     };
     return tests.find(t => t.key === references[key]);
   }
-  return { tests, seconds, clock, pace, validate, target, referenceFor };
+  function plan(raw, sport) {
+    if (!sport || !raw) return {};
+    const result = { phase: String(raw.phase || "").trim(), rest: String(raw.rest || "").trim(), optional: raw.optional === true };
+    if (result.phase.length > 100 || result.rest.length > 120) throw new Error("Revisa la fase y el descanso.");
+    if (!raw.mode) return result;
+    if (sport !== "HYROX" || !["pace", "percent"].includes(raw.mode)) throw new Error("Objetivo no válido.");
+    const low = Number(raw.low);
+    const high = raw.high === "" || raw.high == null ? low : Number(raw.high);
+    if (raw.low == null || raw.low === "" || !Number.isFinite(low) || !Number.isFinite(high) || high < low ||
+        (raw.mode === "pace" ? !Number.isInteger(low) || !Number.isInteger(high) || low < -180 || high > 600 :
+          low <= 0 || high > 100)) throw new Error("Revisa el valor o rango del objetivo.");
+    return { ...result, mode: raw.mode, low, high };
+  }
+  function goal(test, plan, value) {
+    if (!plan?.mode) return "";
+    if (!test || (plan.mode === "pace" && !test.divisor)) throw new Error("El ejercicio no tiene una marca compatible.");
+    const range = plan.low === plan.high ? [plan.low] : [plan.low, plan.high];
+    if (value == null) {
+      const label = plan.mode === "pace" ? range.map(n => n > 0 ? "+" + n : String(n)).join(" a ") + " s/" + test.unit :
+        range.join("–") + " %";
+      return label + " · " + test.title;
+    }
+    if (plan.mode === "pace") {
+      const base = seconds(value) / test.divisor;
+      if (base + plan.low <= 0) throw new Error("El ritmo objetivo no es válido para esta marca.");
+      return range.map(n => clock(base + n)).join("–") + " / " + test.unit;
+    }
+    return range.map(n => target(test, value, n)).join(" a ");
+  }
+  return { tests, seconds, clock, pace, validate, target, referenceFor, plan, goal };
 })();
 if (typeof module !== "undefined") module.exports = hyrox;

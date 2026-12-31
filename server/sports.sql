@@ -1,10 +1,11 @@
 do $$
 begin
   if not exists (select 1 from pg_constraint where conrelid = 'app_users'::regclass
-    and conname = 'app_users_role_check' and pg_get_constraintdef(oid) like '%atleta%') then
+    and conname = 'app_users_role_check' and pg_get_constraintdef(oid) like '%atleta%'
+    and pg_get_constraintdef(oid) like '%programador%') then
     alter table app_users drop constraint if exists app_users_role_check;
     alter table app_users add constraint app_users_role_check
-      check (role in ('administrador','asistente_operativo','contador','atleta','entrenador'));
+      check (role in ('administrador','asistente_operativo','contador','atleta','entrenador','programador'));
   end if;
 end $$;
 
@@ -27,6 +28,8 @@ create table if not exists sport_roster (
 alter table class_programs
   add column if not exists sport text check (sport in ('HYROX','Fútbol')),
   add column if not exists coach_id bigint references app_users(id);
+alter table class_program_items
+  add column if not exists sport_plan jsonb not null default '{}'::jsonb;
 alter table class_program_enrollments
   add column if not exists sport_status text not null default 'draft'
     check (sport_status in ('draft','submitted','returned','approved')),
